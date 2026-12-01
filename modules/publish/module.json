@@ -1,5 +1,5 @@
 {
-  "about": "The store publish scripts: yarn publish:all, one script per store (Chrome, Edge, Firefox), the publish log and the Chrome token refresh, with their tests. Settings: shared.json's modules.publish (README.md here).",
+  "about": "The store publish scripts: yarn publish:all, one script per store (Chrome, Edge, Firefox), the version's GitHub release with the files the stores got, the publish log and the Chrome token refresh, with their tests, and the install page the releases point to (INSTALL.md). Settings: shared.json's modules.publish (README.md here).",
   "files": [
     "scripts/lib/env.mjs",
     "scripts/publishing/settings.mjs",
@@ -8,8 +8,10 @@
     "scripts/publishing/publish-chrome.mjs",
     "scripts/publishing/publish-edge.mjs",
     "scripts/publishing/publish-firefox.mjs",
+    "scripts/publishing/publish-release.mjs",
     "scripts/publishing/publish-log.mjs",
-    "scripts/publishing/refresh-chrome-token.mjs"
+    "scripts/publishing/refresh-chrome-token.mjs",
+    "INSTALL.md"
   ],
   "tests": {
     "vitest": ["scripts/publishing/__tests__/publish.test.mjs"]
