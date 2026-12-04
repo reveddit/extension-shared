@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # No .nvmrc here: each extension repo pins its Node and tests its synced
+      # copies with it, so this tests the shared source on the newest Node 26.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+
+      # Node 26 has no Corepack. The runner's own yarn hands each command to the
+      # Yarn this repo vendors (yarnPath in .yarnrc.yml).
+      - name: Install (respects the 7-day age gate)
+        run: yarn install --immutable
+
+      # The sync's tests, and each module's tests against its test cases
+      - name: Tests
+        run: yarn test
