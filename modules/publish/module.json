@@ -14,6 +14,10 @@
     "INSTALL.md"
   ],
   "tests": {
-    "vitest": ["scripts/publishing/__tests__/publish.test.mjs"]
+    "vitest": [
+      "scripts/publishing/__tests__/publish.test.mjs",
+      "scripts/publishing/__tests__/publish-release.test.mjs",
+      "scripts/publishing/__tests__/publish-harness.mjs"
+    ]
   }
 }

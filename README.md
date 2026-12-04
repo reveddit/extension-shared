@@ -6,7 +6,7 @@ Why copies: Mozilla's reviewers rebuild from a `git archive` of the extension's 
 
 ## Layout
 
-- `modules/<name>/module.json` lists the module's files (`files`) and its test files for each test runner it supports (`tests`: `{"vitest": [...], "node": [...]}`). They live under `modules/<name>/files/` at the paths they get in a repo, and the sync refuses a file there that `module.json` doesn't list.
+- `modules/<name>/module.json` lists the module's files (`files`) and its test files for each test runner it supports (`tests`: `{"vitest": [...], "node": [...]}`), with any file only those tests import (publish's `publish-harness.mjs`): the `*.test.mjs` files are the ones a repo runs. They live under `modules/<name>/files/` at the paths they get in a repo, and the sync refuses a file there that `module.json` doesn't list.
 - `modules/core/` goes to every repo: the test that fails the repo's `yarn test` when a synced file is edited there, as `scripts/shared-files.test.mjs` (vitest) or `test/shared-files.test.mjs` (node's test runner).
 - `targets.json` lists the repos, as paths from this folder.
 - `sync.mjs` is the sync, and `tests/` tests it.
