@@ -13,7 +13,7 @@ Why copies: Mozilla's reviewers rebuild from a `git archive` of the extension's 
 
 Modules so far:
 
-- `publish`: the store publish scripts (`yarn publish:all`, one script per store, the version's GitHub release with the files the stores got, the publish log, the Chrome token refresh) and their tests, and `INSTALL.md`, the install page the releases point to. Its settings are in [modules/publish/README.md](modules/publish/README.md).
+- `publish`: the store publish scripts (`yarn publish:all`, one script per store, the publishing Chrome that fills in the stores' forms, the version's GitHub release with the files the stores got, the publish log, the Chrome token refresh) and their tests, and `INSTALL.md`, the install page the releases point to. Its settings are in [modules/publish/README.md](modules/publish/README.md).
 - `reports`: a site's problem reports: the report page's script, and the site's Worker (the handler for `/api/feedback`, its inbox, the Durable Object that counts reports for the whole site, and the site's videos, sent in the parts a browser asks for so they can be skipped through), with their tests (node's test runner). Each site keeps its page markup and its deploy config. Its settings are in [modules/reports/README.md](modules/reports/README.md).
 
 ## In each repo
@@ -26,7 +26,7 @@ Modules so far:
 ## Changing shared code
 
 1. Edit the module here, under `modules/<name>/files/`. To add or remove a file, change `module.json` too.
-2. `yarn test` here runs the sync's tests and each module's tests. The publish tests run once per case in `modules/publish/test-cases.json`, and the reports tests (with `node --test`, from `tests/node-tests.test.mjs`) once per case in `modules/reports/test-cases.json`.
+2. `yarn test` here runs the sync's tests and each module's tests. `tests/store-forms.test.mjs` runs in a real Chrome, hidden, and is skipped where there's none it can start, except on GitHub. The publish tests run once per case in `modules/publish/test-cases.json`, and the reports tests (with `node --test`, from `tests/node-tests.test.mjs`) once per case in `modules/reports/test-cases.json`.
 3. `yarn diff` (`node sync.mjs --diff`) shows what each repo would get, and `yarn sync` writes it. `node sync.mjs ../twisitter` syncs one repo.
 4. In each repo: run its checks (`yarn test`, `yarn typecheck`), then commit there. The sync never commits.
 5. `yarn check` (`node sync.mjs --check`) exits 1 while any repo differs from here.

@@ -1,5 +1,5 @@
 {
-  "about": "The store publish scripts: yarn publish:all, one script per store (Chrome, Edge, Firefox), the version's GitHub release with the files the stores got, the publish log and the Chrome token refresh, with their tests, and the install page the releases point to (INSTALL.md). Settings: shared.json's modules.publish (README.md here).",
+  "about": "The store publish scripts: yarn publish:all, one script per store (Chrome, Edge, Firefox), the publishing Chrome that fills in the forms no store API can set, the version's GitHub release with the files the stores got, the publish log and the Chrome token refresh, with their tests, and the install page the releases point to (INSTALL.md). Settings: shared.json's modules.publish (README.md here).",
   "files": [
     "scripts/lib/env.mjs",
     "scripts/publishing/settings.mjs",
@@ -8,14 +8,20 @@
     "scripts/publishing/publish-chrome.mjs",
     "scripts/publishing/publish-edge.mjs",
     "scripts/publishing/publish-firefox.mjs",
+    "scripts/publishing/publish-forms.mjs",
     "scripts/publishing/publish-release.mjs",
     "scripts/publishing/publish-log.mjs",
+    "scripts/publishing/listing.mjs",
+    "scripts/publishing/store-forms.mjs",
+    "scripts/publishing/publishing-chrome.mjs",
+    "scripts/publishing/chrome-api.mjs",
     "scripts/publishing/refresh-chrome-token.mjs",
     "INSTALL.md"
   ],
   "tests": {
     "vitest": [
       "scripts/publishing/__tests__/publish.test.mjs",
+      "scripts/publishing/__tests__/publish-forms.test.mjs",
       "scripts/publishing/__tests__/publish-release.test.mjs",
       "scripts/publishing/__tests__/publish-harness.mjs"
     ]
