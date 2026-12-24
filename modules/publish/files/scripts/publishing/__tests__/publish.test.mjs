@@ -12,6 +12,7 @@ import { spawnSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { compareVersions, hasChangelogEntry, releaseNote, settingsProblems, versionLineExample } from '../settings.mjs'
+import { pictureProblems } from '../pictures.mjs'
 import { CASES, GIT_ENV, NAMES, ROOT, SLOW, VERSION, log, publishCase, repo, tmp } from './publish-harness.mjs'
 
 describe('the VERSION HISTORY entry', () => {
@@ -694,7 +695,7 @@ describe.each(CASES)('publishing with $name', kase => {
             const dry = run('publish-firefox.mjs', { FIREFOX_EXTENSION_ID: 'test@example.com' }, ['--text-only', '--dry-run'])
             expect(dry.code).toBe(0)
             expect(dry.out).toContain('AMO takes the keys')
-            expect(dry.calls).toEqual([expect.stringMatching(/^fetch GET /)])
+            expect(dry.calls.filter(line => !line.startsWith('fetch GET '))).toEqual([])
         })
 
         describe('after a run that stopped once AMO took the version', () => {
@@ -802,6 +803,10 @@ describe.each(CASES)('publishing with $name', kase => {
                 expect(scripts, `package.json has no "${script}" script`).toHaveProperty([script])
             }
             expect(scripts['publish:dry']).toMatch(/publish-all\.mjs --dry-run$/)
+        })
+
+        it("names listing pictures the stores take", () => {
+            expect(pictureProblems(settings.listingPictures || {}, ROOT)).toEqual([])
         })
 
         it('points its README to the install steps and the latest release', () => {

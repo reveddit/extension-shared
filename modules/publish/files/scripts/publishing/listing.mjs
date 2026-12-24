@@ -1,14 +1,14 @@
 // Synced from the shared source (see shared.json): change it there, not here.
 //
 // The step between a store's upload and its submit: the listing's description and
-// the privacy answers, which Chrome's and Edge's APIs can't set. The publishing
-// Chrome fills them in and checks the store kept them. When it can't, this waits
-// while you paste them, or, with nobody at a terminal, stops before the submit.
+// pictures, and the privacy answers, which Chrome's and Edge's APIs can't set. The
+// publishing Chrome puts them in and checks the store kept them. When it can't, this
+// waits while you do, or, with nobody at a terminal, stops before the submit.
 import fs from 'fs'
 import path from 'path'
 import {
-    DESCRIPTION, ROOT, SETTINGS, c, copyToClipboard, descriptionChangedSince, getManifest, isInteractive, logPublishEvent,
-    openUrl, prompt, readDescription, reportReview, requireEnv, stop, wouldStop,
+    DESCRIPTION, ROOT, SETTINGS, c, copyToClipboard, descriptionChangedSince, getManifest, isInteractive, listingPictures,
+    logPublishEvent, openUrl, prompt, readDescription, reportReview, requireEnv, stop, wouldStop,
 } from './common.mjs'
 import { STORE_NAMES } from './settings.mjs'
 import { ChromeNotStarted, hasProfile, openForSignIn, openPublishingChrome } from './publishing-chrome.mjs'
@@ -164,15 +164,17 @@ function stopIfNoteChanged(store, commit) {
 }
 
 // Says how the stores' forms compare with the files, changing nothing, and what a
-// publish would stop at. With `save` it puts the files' text in instead, and saves it
-// as a draft. Answers with { store, error } for each: no error if it could read (and
-// save) them all.
+// publish would stop at. With `save` it puts the files' text and pictures in instead,
+// and saves them as a draft. Answers with { store, error } for each: no error if it
+// could read (and save) them all.
 export async function reportForms(stores, save = false) {
-    const answers = await eachDashboard(stores, async (store, dashboard) =>
-        save
-            ? { boxes: await dashboard.fill(answersFor(store)), stops: [] }
-            : { ...(await dashboard.differences(answersFor(store))), inReview: await dashboard.versionInReview().catch(() => null) },
-    )
+    const answers = await eachDashboard(stores, async (store, dashboard) => {
+        const pictures = listingPictures(store)
+        if (save) return { boxes: [...(await dashboard.fill(answersFor(store))), ...(await dashboard.setPictures(pictures))], stops: [] }
+        const { boxes, stops } = await dashboard.differences(answersFor(store))
+        boxes.push(...(await dashboard.pictureDifferences(pictures)))
+        return { boxes, stops, inReview: await dashboard.versionInReview().catch(() => null) }
+    })
     for (const { store, result, error } of answers) {
         const name = dashboardName(store)
         if (error) {
@@ -182,7 +184,7 @@ export async function reportForms(stores, save = false) {
         const { boxes, stops, inReview } = result
         if (save && boxes.length) console.log(c.green(`✔ ${name}: saved ${boxes.join(', ')}`))
         else if (boxes.length) console.log(c.yellow(`⚠ ${name}: signed in, and these differ from the files: ${boxes.join(', ')}`))
-        else if (!stops.length) console.log(c.green(`✔ ${name}: signed in, and its forms have the files' text`))
+        else if (!stops.length) console.log(c.green(`✔ ${name}: signed in, and its forms are as in the files`))
         for (const why of stops) wouldStop(why, store)
         if (inReview) reportReview(store, inReview)
         if (inReview === null) console.log(c.yellow(`⚠ ${name} didn't show whether a version is in review, which would stop a publish.`))
@@ -213,25 +215,42 @@ async function fillForms(store) {
     }
 }
 
+// The same for the pictures shared.json names
+async function fillPictures(store) {
+    const pictures = listingPictures(store)
+    if (!pictures.length) return
+    const changed = await atDashboard(store, dashboard => dashboard.setPictures(pictures))
+    if (changed.length) logPublishEvent({ store, event: 'pictures saved', note: changed.join(', ') })
+    console.log(c.green(changed.length ? `✔ Put in and saved: ${changed.join(', ')}` : "✔ The listing already has the files' pictures"))
+}
+
 // The step itself. `url` is the dashboard's page to paste into, `explain` lines say
 // what the API can't do, `save` how to keep the edit for the submission, and `enter`
 // is the prompt.
 export async function setListing({ store, commit, url, explain, save, enter }) {
-    const error = await fillForms(store).catch(error => error)
-    if (!error) return stopIfNoteChanged(store, commit)
-    if (!isInteractive()) stop(`${error.message} Nothing was submitted.`, hintFor(error), `the store's forms weren't filled in: ${error.message}`)
-    console.log(c.yellow(`⚠ ${error.message}`))
-    for (const line of explain) console.log(line)
-    await pauseForListing({ store, commit, url, save, enter })
+    let hasText = false
+    try {
+        await fillForms(store)
+        hasText = true
+        await fillPictures(store)
+        return stopIfNoteChanged(store, commit)
+    } catch (error) {
+        if (!isInteractive()) stop(`${error.message} Nothing was submitted.`, hintFor(error), `the store's forms weren't filled in: ${error.message}`)
+        console.log(c.yellow(`⚠ ${error.message}`))
+    }
+    if (!hasText) for (const line of explain) console.log(line)
+    const pictures = listingPictures(store).flatMap(({ name, files }) => files.map(({ file }) => `  - ${name}: ${file}`))
+    if (pictures.length) console.log(['Put these pictures in there too, where it has others:', ...pictures].join('\n'))
+    await pauseForListing({ store, commit, url, save, hasText, enter: hasText ? 'Press ENTER once the pictures are saved > ' : enter })
 }
 
-// The description, as much of it as the store takes, goes to the clipboard, the
-// dashboard opens, and this waits for ENTER. A description edited during the pause (a
-// reworded note, say) is copied again, so the listing gets the new text.
-async function pauseForListing({ store, commit, url, save, enter }) {
+// The description, as much of it as the store takes, goes to the clipboard unless it's
+// in already, the dashboard opens, and this waits for ENTER. A description edited during
+// the pause (a reworded note, say) is copied again, so the listing gets the new text.
+async function pauseForListing({ store, commit, url, save, hasText, enter }) {
     const toPaste = () => answersFor(store).description[0].text
     let description = toPaste()
-    copyToClipboard(description, 'Description')
+    if (!hasText) copyToClipboard(description, 'Description')
     console.log(c.magenta('📋 Dashboard: ') + url)
     openUrl(url)
     console.log(save)

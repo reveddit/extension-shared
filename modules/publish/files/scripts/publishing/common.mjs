@@ -13,6 +13,7 @@ import crypto from 'crypto'
 import { spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
 import { envForBrowser, loadDotEnv } from '../lib/env.mjs'
+import { pictureProblems, picturesFor } from './pictures.mjs'
 import { STORE_NAMES, RELEASE_FILES, compareVersions, settingsProblems, withDefaults, hasChangelogEntry, versionLineExample } from './settings.mjs'
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -145,10 +146,20 @@ const NEEDS = {
 export const RENEW_EDGE_KEY =
     'Renew the API key at https://partner.microsoft.com/en-us/dashboard/microsoftedge/publishapi, then update EDGE_API_KEY and EDGE_API_KEY_EXPIRY in .env.'
 
-// Stop unless .env has what these stores need, and Edge's API key hasn't run out
+// Stop unless .env has what these stores need, Edge's API key hasn't run out, and the
+// listings' pictures are ones the stores take
 export function assertSettings(stores) {
     requireEnv(stores.flatMap(store => NEEDS[store]))
     if (stores.includes('edge')) checkEdgeKeyExpiry()
+    assertPictures()
+}
+
+// The pictures shared.json names for this store's listing (pictures.mjs)
+export const listingPictures = store => picturesFor(store, SETTINGS.listingPictures, ROOT)
+
+export function assertPictures() {
+    const problems = pictureProblems(SETTINGS.listingPictures, ROOT)
+    if (problems.length) stop(problems.join('\n'), "They're named in shared.json (listingPictures).", "a listing picture the stores won't take")
 }
 
 // EDGE_API_KEY_EXPIRY, when it's set, warns two weeks ahead and stops once it's passed

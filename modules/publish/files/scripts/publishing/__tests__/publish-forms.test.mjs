@@ -366,7 +366,7 @@ describe.each(CASES.filter(kase => kase.settings.stores.some(store => store !== 
             expect(saved.calls.every(line => line.startsWith(`saved ${listing[0]}: `))).toBe(true)
             expect(forms(listing[0]).Description).toBe(read('STORE_DESCRIPTION.txt').trim())
             for (const store of listing.slice(1)) expect(forms(store).Description).toBe('old')
-            expect(run('publish-forms.mjs', {}, [listing[0]]).out).toContain("its forms have the files' text")
+            expect(run('publish-forms.mjs', {}, [listing[0]]).out).toContain('its forms are as in the files')
 
             // It says what would stop a publish, which is no failure of its own
             const locked = run('publish-forms.mjs', { FAKE_DASHBOARD: `locked@${listing[0]}` }, [])

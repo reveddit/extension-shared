@@ -1,15 +1,16 @@
 // Synced from the shared source (see shared.json): change it there, not here.
 //
 // The forms no store API can set, in Chrome's and Edge's dashboards: the listing's
-// description and the privacy answers. This puts the files' text in, saves it as a
-// draft, then opens every form again and compares it with the files, since a save
-// can put back what another open page of the same item still holds. Edge's dashboard
-// is also the only place that tells of a review there, and that ends one. It never
-// submits: it presses only the buttons named in DASHBOARDS, which save a draft, open
-// a form, or cancel a review. Whatever it doesn't recognize stops it, with a
-// FormProblem that says what, before anything is submitted, and before anything is
-// saved when the forms show it from the start.
+// description and pictures, and the privacy answers. This puts the files' text and
+// pictures in, saves them as a draft, then opens every form again and compares it with
+// the files, since a save can put back what another open page of the same item still
+// holds. Edge's dashboard is also the only place that tells of a review there, and
+// that ends one. It never submits: it presses only the buttons named in DASHBOARDS,
+// which save a draft, open a form, change a picture, or cancel a review. Whatever it
+// doesn't recognize stops it, with a FormProblem that says what, before anything is
+// submitted, and before anything is saved when the forms show it from the start.
 import { VERSION_LINES } from './settings.mjs'
+import { countRight, pixelsAt, uploadCopy, uploadName } from './pictures.mjs'
 import { sleep } from './publishing-chrome.mjs'
 
 // How often to look at a page, how long it has to stay the same to have settled, and
@@ -39,6 +40,17 @@ const DASHBOARDS = {
             description: { page: 'listing', save: 'Save draft', saved: 'Item saved' },
             privacy: { page: 'privacy', save: 'Save draft', saved: 'Item saved' },
         },
+        // For each of the listing's pictures (settings.mjs), the button that removes it and
+        // the one that asks for a file. Only its place tells the boxes for the last three
+        // apart. The changes go in with the save.
+        pictures: {
+            icon: { remove: { pattern: '^Remove image Store icon$' }, add: { name: 'Drop icon here' } },
+            screenshots: { remove: { pattern: '^Remove image Screenshot \\d+$' }, add: { name: 'Drop image here', nth: 0 } },
+            smallTile: { remove: { pattern: '^Remove image Small promo tile$' }, add: { name: 'Drop image here', nth: 1 } },
+            largeTile: { remove: { pattern: '^Remove image Marquee promo tile$' }, add: { name: 'Drop image here', nth: 2 } },
+        },
+        savesPictures: true,
+        shows: async ({ src }, { pixels }) => (await pixelsAt(src)) === pixels,
     },
     edge: {
         name: 'Partner Center',
@@ -57,6 +69,15 @@ const DASHBOARDS = {
             description: { page: 'listings', open: '^Edit .+ language details page$', save: 'Save draft', saved: 'Draft saved successfully' },
             privacy: { page: 'privacy', save: 'Save & Continue', saved: 'Draft saved successfully' },
         },
+        // A removal is asked about first, and each change is in the draft at once
+        pictures: Object.fromEntries(
+            Object.entries({ logo: 'app-logos', smallTile: 'promo-tiles[size=Small]', largeTile: 'promo-tiles[size=Large]', screenshots: 'screenshots' }).map(
+                ([kind, within]) => [kind, { remove: { within, pattern: '^Delete( screenshot .+)?$' }, add: { within, name: 'Add Image' } }],
+            ),
+        ),
+        confirm: { name: 'Confirm', asked: true },
+        // It shows a small copy of the picture, and the name of its file
+        shows: ({ name }, picture) => name.endsWith(` ${uploadName(picture)}`),
     },
 }
 export const dashboardName = store => DASHBOARDS[store].name
@@ -147,7 +168,7 @@ export function formAnswers(store, { description, answers, versionLine }) {
 // Runs in the page, which gets only this function's text, so it uses nothing from
 // outside itself. Edge keeps its boxes and buttons in shadow roots, which a plain
 // querySelectorAll doesn't look into.
-export function inPage(job, { name, pattern, text, asked } = {}) {
+export function inPage(job, { name, pattern, within, nth, last, asked, text, kinds } = {}) {
     const inside = root => [...root.querySelectorAll('*')].flatMap(e => (e.shadowRoot ? [e, ...inside(e.shadowRoot)] : [e]))
     const all = inside(document)
     const shown = e => e.getClientRects().length > 0
@@ -161,8 +182,23 @@ export function inPage(job, { name, pattern, text, asked } = {}) {
     }
     const boxes = all.filter(e => e.tagName === 'TEXTAREA' && shown(e))
     const isOn = e => e.checked ?? e.getAttribute('aria-checked') === 'true'
-    const buttons = all.filter(e => (e.matches('button, [role=button]') || /-button$/i.test(e.tagName)) && shown(e))
+    const isButton = e => e.matches('button, [role=button]') || /-button$/i.test(e.tagName)
+    const buttons = all.filter(e => isButton(e) && shown(e))
     const namesOf = button => [button.innerText, button.getAttribute('aria-label')].map(words)
+    // Whether it's in a question the page asks, which Edge puts in a shadow root's slot
+    const isAsked = e => !!e && (e.matches('[role=dialog], dialog') || isAsked(e.assignedSlot || e.parentElement || host(e)))
+    // Edge's buttons hold a second one inside: the outer one counts
+    const isIn = (e, outer) => e && (e === outer || isIn(e.parentElement || host(e), outer))
+    // The buttons with that name, or one like the pattern: only those in the part of the
+    // page that `within` selects, or in a question it asks (`asked`), or the `nth` of
+    // them, counting the ones that aren't shown
+    function find({ name, pattern, within, nth, asked }) {
+        const found = (nth === undefined ? buttons : all.filter(isButton)).filter(
+            b => namesOf(b).some(text => (name ? text === name : new RegExp(pattern).test(text))) && (!within || b.closest(within)) && (!asked || isAsked(b)),
+        )
+        const outer = found.filter(b => !found.some(other => other !== b && isIn(b, other)))
+        return nth === undefined ? outer : outer.slice(nth, nth + 1).filter(shown)
+    }
 
     if (job === 'read') {
         return {
@@ -190,13 +226,23 @@ export function inPage(job, { name, pattern, text, asked } = {}) {
         box.blur()
         return true
     }
+    if (job === 'pictures') {
+        // Each kind's, by the buttons that remove them: a picture is the one image beside its own
+        const removers = Object.fromEntries(Object.entries(kinds).map(([kind, { remove }]) => [kind, find(remove)]))
+        const imageIn = e => [...(e?.querySelectorAll('img') || [])].find(img => !img.closest('button, [role=button]'))
+        const imageBy = button => {
+            let around = button.parentElement
+            while (around && !imageIn(around)) around = around.parentElement
+            const isShared = Object.values(removers).flat().some(b => b !== button && around?.contains(b))
+            const image = isShared ? null : imageIn(around)
+            return { name: image?.alt || '', src: image?.src || '' }
+        }
+        // None yet while a kind has neither a picture nor a place for one
+        if (Object.entries(kinds).some(([kind, { add }]) => !removers[kind].length && !find(add).length)) return null
+        return Object.fromEntries(Object.entries(removers).map(([kind, found]) => [kind, found.map(imageBy)]))
+    }
     if (job === 'press') {
-        // Whether it's in a question the page asks, which Edge puts in a shadow root's slot
-        const isAsked = e => !!e && (e.matches('[role=dialog], dialog') || isAsked(e.assignedSlot || e.parentElement || host(e)))
-        const called = buttons.filter(b => namesOf(b).some(text => (name ? text === name : new RegExp(pattern).test(text))) && (!asked || isAsked(b)))
-        // Edge's buttons hold a second one inside: the outer one counts
-        const within = (e, outer) => e && (e === outer || within(e.parentElement || host(e), outer))
-        const found = called.filter(b => !called.some(outer => outer !== b && within(b, outer)))
+        const found = find({ name, pattern, within, nth, asked }).slice(last ? -1 : 0)
         if (found.length !== 1) return found.length ? 'several' : 'none'
         const [button] = found
         if (button.disabled || button.getAttribute('aria-disabled') === 'true') return 'off'
@@ -212,15 +258,16 @@ export function inPage(job, { name, pattern, text, asked } = {}) {
 // A store's dashboard in the publishing Chrome's page. `ids` name the item
 // ({ publisher, item }), and `origin` is for the tests.
 export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origin) {
-    const { name, overview, cancel, tries, patience, url, forms } = DASHBOARDS[store]
+    const { name, overview, cancel, tries, patience, url, forms, pictures, savesPictures, confirm, shows } = DASHBOARDS[store]
     const wrongAccount = `The account signed in to ${name} can't open this extension.`
     let account = null
-    // Null while the page is between two addresses
-    const look = () =>
-        page.run(inPage, 'read').catch(error => {
+    // What the page answers, null while it's between two addresses
+    const ask = (...job) =>
+        page.run(inPage, ...job).catch(error => {
             if (page.closed()) throw error
             return null
         })
+    const look = () => ask('read')
 
     const press = async (button, form) => {
         const answer = await page.run(inPage, 'press', button)
@@ -317,6 +364,45 @@ export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origi
         return underReview(now)
     }
 
+    // The listing's pictures of the kinds in `wanted` (pictures.mjs), as its page shows them
+    async function findPictures(wanted) {
+        await open('description')
+        const kinds = Object.fromEntries(wanted.map(({ kind }) => [kind, pictures[kind]]))
+        let last
+        const found = await until(async () => {
+            const now = await ask('pictures', { kinds })
+            const hasSettled = now && JSON.stringify(now) === JSON.stringify(last)
+            last = now
+            return hasSettled && now
+        }, FORM_MS)
+        if (!found) throw notShown("listing's pictures")
+        return found
+    }
+    const countOf = async kind => (await ask('pictures', { kinds: { [kind]: pictures[kind] } }))?.[kind].length
+
+    // The kinds that aren't as in the files, each with how many of its pictures the page
+    // shows, and how many of those are right, from the first on
+    async function wrongPictures(wanted) {
+        const found = wanted.length ? await findPictures(wanted) : {}
+        const wrong = []
+        for (const { kind, name: what, files } of wanted) {
+            const shown = found[kind]
+            const right = await countRight(shown, files, shows).catch(error => {
+                throw new FormProblem(`${name} shows the listing's ${what} in a way this can't read (${error.message}), so its page may have changed.`)
+            })
+            if (right < Math.max(shown.length, files.length)) wrong.push({ kind, what, files, right, shown: shown.length })
+        }
+        return wrong
+    }
+
+    // Does that with one of them, and waits until the page shows as many as it should then
+    async function changePicture({ kind, what }, button, count, then) {
+        const answer = await pressWhenOn(button, 'listing')
+        if (answer !== 'pressed') throw new FormProblem(`${name}'s button to change the listing's ${what} ${answer === 'off' ? 'is off' : "isn't there"}.`)
+        await then?.()
+        if (!(await until(async () => (await countOf(kind)) === count, FORM_MS))) throw new FormProblem(`${name} didn't take the change to the listing's ${what}.`)
+    }
+
     // How a form differs from the files: the boxes with other text, and what doesn't
     // pair up, an answer without its box or a question without its answer. An upload can
     // put a permission's right (`passing`): it brings a new one's box, and takes away one
@@ -352,7 +438,7 @@ export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origi
         const answer = await pressWhenOn({ name: button }, FORM_NAMES[what])
         if (answer !== 'pressed') throw new FormProblem(`${name}'s ${FORM_NAMES[what]} ${answer === 'off' ? `kept its "${button}" button off` : `has no "${button}" button`}, so nothing was saved.`)
         // Without the store's word on it, the check after the save still tells
-        await until(() => page.run(inPage, 'says', { text: saved }).catch(() => page.closed()), SAVE_MS)
+        await until(() => ask('says', { text: saved }), SAVE_MS)
     }
 
     return {
@@ -372,6 +458,32 @@ export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origi
                 if (different.some(b => !b.open)) stops.push(locked(what))
             }
             return { boxes, stops }
+        },
+
+        // The pictures that aren't as in the files, in words
+        pictureDifferences: async wanted => (await wrongPictures(wanted)).map(({ what }) => what),
+
+        // Puts the files' pictures in place of those, and saves them. Answers with what it
+        // changed, once the listing shows every picture as in the files.
+        async setPictures(wanted) {
+            const wrong = await wrongPictures(wanted)
+            for (const kind of wrong) {
+                const { remove, add } = pictures[kind.kind]
+                // The last ones first, as the ones after a removed one move up
+                for (let count = kind.shown - 1; count >= kind.right; count--) {
+                    await changePicture(kind, { ...remove, last: true }, count, confirm && (() => pressWhenOn(confirm, 'listing')))
+                }
+                for (let count = kind.right + 1; count <= kind.files.length; count++) {
+                    await changePicture(kind, add, count, async () => {
+                        if (!(await page.choose(uploadCopy(kind.files[count - 1])))) throw new FormProblem(`${name} didn't ask for a file for the listing's ${kind.what}.`)
+                    })
+                }
+            }
+            if (!wrong.length) return []
+            if (savesPictures) await save('description')
+            const lost = (await wrongPictures(wanted)).map(({ what }) => what)
+            if (lost.length) throw new FormProblem(`${name} didn't keep the pictures: ${lost.join(', ')}.`)
+            return wrong.map(({ what }) => what)
         },
 
         // The version that's in review, '' for none. Only Edge's dashboard is asked: its

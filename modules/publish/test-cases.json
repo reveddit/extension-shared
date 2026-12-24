@@ -21,6 +21,12 @@
       "versionLine": "either",
       "githubRelease": "owner/name",
       "privacyFile": "STORE_PRIVACY.txt",
+      "listingPictures": {
+        "icon": "src/icons/128.png",
+        "smallTile": "graphics/tile-440x280.png",
+        "largeTile": "graphics/tile-1400x560.png",
+        "screenshots": ["graphics/screenshot-1.png", "graphics/screenshot-2.png", "graphics/screenshot-3.png", "graphics/screenshot-4.png"]
+      },
       "clearEnv": ["DIST_DIR"],
       "notBuildInputs": ["tests", "scripts", "*.md", ".github", ".gitignore", ".env.example", "graphics", "STORE_PRIVACY.txt", "playwright.config.js", "vitest.config.ts", "shared.json", "shared.lock.json"]
     },
@@ -34,6 +40,12 @@
       "versionLine": "date - version",
       "githubRelease": "owner/name",
       "privacyFile": "STORE_PRIVACY.txt",
+      "listingPictures": {
+        "icon": "src/icons/128.png",
+        "logo": "graphics/logo-300.png",
+        "smallTile": "graphics/tile-440x280.png",
+        "largeTile": "graphics/tile-1400x560.png"
+      },
       "checks": [
         { "script": "preflight", "label": "Preflight" },
         { "script": "test:signin:chrome", "label": "The real sign-in test", "skipFlag": "--skip-signin" }

@@ -4,11 +4,16 @@
 // and that a save sends the page's whole draft. The copies' "Publish" and "Submit
 // for review" buttons work, so a test fails if the script ever presses one.
 // The flow around it is tested in the module's own tests, with a stand-in Chrome.
+// Edge's pictures are copied from Partner Center. Chrome's are drawn from no more than
+// the names and the order of its buttons, so how it shows a picture is a guess.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import fs from 'fs'
 import http from 'http'
 import os from 'os'
 import path from 'path'
+import zlib from 'zlib'
+import { picture, pngOf } from '../modules/publish/files/scripts/publishing/__tests__/publish-harness.mjs'
+import { picturesFor, pixelsOf, uploadName } from '../modules/publish/files/scripts/publishing/pictures.mjs'
 
 const SCRIPTS = '../modules/publish/files/scripts/publishing'
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'store-forms-test-'))
@@ -26,8 +31,18 @@ const SAVED = () => ({
     ...Object.fromEntries(PERMISSIONS.map(p => [`${p} justification`, `Why ${p}.`])),
 })
 
-// The dashboards' side: each store's draft, and what's been asked of it
-let drafts, mode, asked, review
+// The same picture written anew, as Google's picture host has it
+function writtenAnew(bytes) {
+    const chunks = []
+    for (let at = 8; at < bytes.length; at += 12 + bytes.readUInt32BE(at)) chunks.push([bytes.toString('latin1', at + 4, at + 8), bytes.subarray(at + 8, at + 8 + bytes.readUInt32BE(at))])
+    const data = zlib.deflateSync(zlib.inflateSync(Buffer.concat(chunks.filter(([type]) => type === 'IDAT').map(([, part]) => part))), { level: 1 })
+    return pngOf([chunks[0], ['tEXt', Buffer.from('Software\0a store')], ['IDAT', data.subarray(0, 30)], ['IDAT', data.subarray(30)], ['IEND', Buffer.alloc(0)]])
+}
+
+// The dashboards' side: each store's draft, the pictures in it ({ kind: [{ name, bytes }] }),
+// and what's been asked of it
+let drafts, shown, mode, asked, review
+const kept = [] // every picture a page has shown, by its place here
 const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost')
     const send = (body, status = 200, type = 'text/html; charset=utf-8') => res.writeHead(status, { 'content-type': type }).end(body)
@@ -45,10 +60,30 @@ const server = http.createServer(async (req, res) => {
         return send('{}', 200, 'application/json')
     }
     if (action === 'review') return send(JSON.stringify(review), 200, 'application/json')
+    if (action === 'pictures' && req.method === 'GET') {
+        const listed = list => list.map(({ name, bytes }) => ({ name, src: `/pictures/${kept.push(writtenAnew(bytes)) - 1}` }))
+        return send(JSON.stringify(Object.fromEntries(Object.entries(shown[store]).map(([kind, list]) => [kind, listed(list)]))), 200, 'application/json')
+    }
+    if (url.pathname.startsWith('/pictures/')) return send(kept[url.pathname.split('/').pop()], 200, 'image/png')
+    if (store && action.endsWith('Picture')) {
+        const parts = []
+        for await (const chunk of req) parts.push(chunk)
+        const { kind, name, at } = Object.fromEntries(url.searchParams)
+        asked.push(`${store} ${action} ${kind}`)
+        await new Promise(resolve => setTimeout(resolve, 200))
+        if (mode !== 'forgets') action === 'addPicture' ? (shown[store][kind] ||= []).push({ name, bytes: Buffer.concat(parts) }) : shown[store][kind].splice(at, 1)
+        return send('{}', 200, 'application/json')
+    }
     if (store) {
         let body = ''
         for await (const chunk of req) body += chunk
         asked.push(`${store} ${action}`)
+        // Chrome's page sends the pictures it had by their address, and a new one whole
+        if (action === 'pictures') {
+            const bytesOf = src => (src.startsWith('data:') ? Buffer.from(src.split(',')[1], 'base64') : kept[src.split('/').pop()])
+            if (mode !== 'forgets') shown[store] = Object.fromEntries(Object.entries(JSON.parse(body)).map(([kind, list]) => [kind, list.map(({ name, src }) => ({ name, bytes: bytesOf(src) }))]))
+            return send('{}', 200, 'application/json')
+        }
         if (action === 'save' && mode !== 'forgets') drafts[store] = JSON.parse(body)
         // As when another open page of the item saves what it still holds
         if (mode === 'reverts' && asked.length === 2) drafts[store].Description = SAVED().Description
@@ -70,6 +105,85 @@ const page = (title, body, script) => `<!doctype html><meta charset="utf-8"><tit
     const post = (action, body = {}) => fetch('/api/' + STORE + '/' + action, { method: 'POST', body: JSON.stringify(body) })
     ${script}</script>`
 
+// The pictures in Chrome's listing. This runs in the page. Each has a button that removes
+// it, and each kind a box that takes a file, hidden once there's no more room. None of it
+// is kept until the save.
+async function chromePictures(mode, changed) {
+    const pictures = await (await fetch('/api/chrome/pictures')).json()
+    if (mode === 'no-pictures') return pictures
+    const add = (parent, tag, set) => {
+        const element = Object.assign(document.createElement(tag), set)
+        parent.append(element)
+        return element
+    }
+    const button = (parent, set) => add(parent, 'div', set).setAttribute('role', 'button')
+    const main = document.querySelector('main')
+    const KINDS = [['icon', 'Store icon', 'Drop icon here', 1], ['screenshots', 'Screenshot', 'Drop image here', 5], ['smallTile', 'Small promo tile', 'Drop image here', 1], ['largeTile', 'Marquee promo tile', 'Drop image here', 1]]
+    for (const [kind, title, drop, most] of KINDS) {
+        const section = add(main, 'section')
+        const list = (pictures[kind] ||= [])
+        const draw = () => {
+            section.replaceChildren()
+            list.forEach((picture, i) => {
+                const one = add(section, 'div')
+                add(add(one, 'div'), 'img', { src: picture.src, width: 80 })
+                const name = title + (most > 1 ? ' ' + (i + 1) : '')
+                button(one, { ariaLabel: 'Remove image ' + name, textContent: 'close', onclick: () => { list.splice(i, 1); draw(); changed() } })
+                if (most > 1) for (const way of ['left', 'right']) button(one, { ariaLabel: 'Reorder image move ' + way + ': ' + name })
+            })
+            const input = add(section, 'input', { type: 'file', accept: 'image/*', hidden: true })
+            button(section, { textContent: drop, hidden: list.length >= most, onclick: () => mode === 'no-chooser' || input.click() })
+            button(section, { ariaLabel: 'Close image upload status', hidden: true })
+            input.onchange = () => {
+                const reader = new FileReader()
+                reader.onload = () => setTimeout(() => { list.push({ name: input.files[0].name, src: reader.result }); draw(); changed() }, 200)
+                reader.readAsDataURL(input.files[0])
+            }
+        }
+        draw()
+    }
+    return pictures
+}
+
+// The pictures in Partner Center's, in the page too. A section is empty until the list has
+// come, a removal is asked about in a dialog, and each change goes in at once.
+async function edgePictures(mode) {
+    const pictures = await (await fetch('/api/edge/pictures')).json()
+    if (mode === 'no-pictures') return
+    const KINDS = [['logo', 'app-logos', 'Extension Store logo', 1], ['smallTile', 'promo-tiles[size=Small]', 'Promotile', 1], ['screenshots', 'screenshots', 'Screenshot', 6], ['largeTile', 'promo-tiles[size=Large]', 'Promotile', 1]]
+    const send = async (action, about, body) => {
+        await fetch('/api/edge/' + action + 'Picture?' + new URLSearchParams(about), { method: 'POST', body })
+        await edgePictures(mode)
+    }
+    for (const [kind, within, what, most] of KINDS) {
+        const list = pictures[kind] || []
+        const section = document.querySelector(within)
+        const icon = (does, name) => '<button class="icon-button" type="button" aria-label="' + does + (most > 1 ? ' screenshot ' + name : '') + '"><span class="win-icon">.</span></button>'
+        section.innerHTML = '<section><form><input class="fileuploader" type="file" accept=".png" hidden>'
+            + list.map(({ name, src }) => '<div class="image-box"><img class="listingImage" width="80" alt="' + what + ' ' + name + '" src="' + src + '"><div class="asset-action-icons">' + icon('Magnify', name) + (most > 1 ? icon('Edit', name) : '') + icon('Delete', name) + '</div></div>').join('')
+            + '<div class="image-box upload-placeholder" hidden><img></div>'
+            + (list.length < most ? '<v6_he-button aria-label="Add image for ' + what + '">Add Image</v6_he-button>' : '') + '</form></section>'
+        const input = section.querySelector('input')
+        section.querySelector('v6_he-button')?.addEventListener('click', () => mode === 'no-chooser' || input.click())
+        input.onchange = () => {
+            section.querySelector('.upload-placeholder').hidden = false
+            section.querySelector('v6_he-button').remove()
+            send('add', { kind, name: input.files[0].name }, input.files[0])
+        }
+        section.querySelectorAll('[aria-label^=Delete]').forEach((button, at) => {
+            button.onclick = () => {
+                const dialog = document.createElement('mat-dialog-container')
+                dialog.setAttribute('role', 'dialog')
+                dialog.innerHTML = '<p>Delete this image?</p><v6_he-button>Confirm</v6_he-button><v6_he-button>Cancel</v6_he-button>'
+                document.body.append(dialog)
+                const [confirm, cancel] = dialog.querySelectorAll('v6_he-button')
+                cancel.onclick = () => dialog.remove()
+                confirm.onclick = () => { dialog.remove(); send('remove', { kind, at }) }
+            }
+        })
+    }
+}
+
 // Chrome's: a label around each box, plain buttons in the header, and the saved text
 // there from the start. A version in review locks the boxes.
 const chromePage = form => page(
@@ -90,7 +204,9 @@ const chromePage = form => page(
         box.addEventListener('input', () => { draft[names[i]] = box.value; save.disabled = false })
     })
     const save = document.querySelector('#save')
-    save.addEventListener('click', async () => { toast('Saving item...'); await post('save', draft); toast('Item saved.') })
+    let hasNewPictures = false
+    const pictures = ${JSON.stringify(form)} === 'listing' && await (${chromePictures})(mode, () => { hasNewPictures = true; save.disabled = false })
+    save.addEventListener('click', async () => { toast('Saving item...'); await (hasNewPictures ? post('pictures', pictures) : post('save', draft)); toast('Item saved.') })
     document.querySelector('#publish').addEventListener('click', () => post('publish'))
     document.querySelector('#submit').addEventListener('click', () => post('submit'))`,
 )
@@ -133,9 +249,11 @@ const edgePage = form => page(
         // A press before this is lost
         setTimeout(() => document.querySelector('#edit-button').addEventListener('click', details), 200)
     }
+    ${edgePictures}
     async function details() {
         main.innerHTML = '<h1>Details for English (United States)</h1><textarea aria-label="Description" title="Description"></textarea>'
             + '<v6_he-text-area label="Provide inputs to generate description (optional)"></v6_he-text-area>'
+            + '<app-logos></app-logos><promo-tiles size="Small"></promo-tiles><screenshots></screenshots><promo-tiles size="Large"></promo-tiles>'
             + button('save', 'Save draft', 'disabled') + button('close', 'Close') + button('publish', 'Publish')
         publish()
         await load()
@@ -143,6 +261,7 @@ const edgePage = form => page(
         box.value = draft.Description
         box.addEventListener('input', () => { draft.Description = box.value; document.querySelector('#save').removeAttribute('disabled') })
         onClick('#save', save)
+        setTimeout(() => edgePictures(${JSON.stringify(mode)}), 300)
     }
     async function privacy() {
         const names = ${JSON.stringify(Object.keys(SAVED()).filter(name => name !== 'Description'))}
@@ -256,6 +375,7 @@ describe.skipIf(whyNot)('the form filler, in Chrome', { timeout: 30_000 }, () =>
     })
     beforeEach(() => {
         drafts = { chrome: SAVED(), edge: SAVED() }
+        shown = { chrome: {}, edge: {} }
         mode = ''
         asked = []
         review = {}
@@ -318,6 +438,72 @@ describe.skipIf(whyNot)('the form filler, in Chrome', { timeout: 30_000 }, () =>
         it('looks at every form again once all are saved', async () => {
             mode = 'reverts'
             await expect(dashboard(store).fill(answers(CHANGES))).rejects.toThrow("didn't keep what was saved: Description")
+        })
+    })
+
+    describe.each(['chrome', 'edge'])("%s's pictures", store => {
+        const root = path.join(profile, 'files')
+        const FILES = { icon: 'icon.png', logo: 'logo.png', smallTile: 'small.png', largeTile: 'large.png', screenshots: ['one.png', 'two.png', 'three.png'] }
+        const NAMES = [store === 'chrome' ? 'icon' : 'logo', 'small promo tile', 'large promo tile', 'screenshots']
+        const [mark] = NAMES
+        let wanted, right
+        beforeAll(() => {
+            fs.mkdirSync(root, { recursive: true })
+            for (const [kind, files] of Object.entries(FILES)) for (const file of [files].flat()) fs.writeFileSync(path.join(root, file), picture(kind, file))
+            wanted = picturesFor(store, FILES, root)
+            right = Object.fromEntries(wanted.map(({ kind, files }) => [kind, files.map(file => ({ name: uploadName(file), bytes: file.bytes }))]))
+        })
+        const other = (kind, name) => ({ name, bytes: picture(kind, name) })
+        // What the store shows, each by its pixels, whatever became of the file on the way
+        const pixels = pictures => Object.fromEntries(Object.entries(pictures).map(([kind, list]) => [kind, list.map(({ bytes }) => pixelsOf(bytes))]))
+        // Only the large tile and the first screenshot are right
+        const outdated = () => ({
+            [mark]: [other(mark, 'old.png')],
+            smallTile: [],
+            largeTile: right.largeTile,
+            screenshots: [right.screenshots[0], other('screenshots', 'old.png'), other('screenshots', 'older.png'), other('screenshots', 'oldest.png')],
+        })
+
+        it('go in where they differ, in order, and the rest stays', async () => {
+            shown[store] = outdated()
+            const changed = NAMES.filter(name => name !== 'large promo tile')
+            expect(await dashboard(store).setPictures(wanted)).toEqual(changed)
+            expect(pixels(shown[store])).toEqual(pixels(right))
+            // Edge knows them by their names. It was asked for each change, and Chrome for one save.
+            if (store === 'edge') expect(Object.values(shown.edge).flat().map(({ name }) => name).toSorted()).toEqual(Object.values(right).flat().map(({ name }) => name).toSorted())
+            const changes = (action, kind, times) => Array(times).fill(`edge ${action}Picture ${kind}`)
+            const steps = [...changes('remove', 'logo', 1), ...changes('add', 'logo', 1), ...changes('add', 'smallTile', 1), ...changes('remove', 'screenshots', 3), ...changes('add', 'screenshots', 2)]
+            expect(asked).toEqual(store === 'edge' ? steps : ['chrome pictures'])
+
+            asked = []
+            expect(await dashboard(store).setPictures(wanted)).toEqual([])
+            expect(await dashboard(store).pictureDifferences(wanted)).toEqual([])
+            expect(asked).toEqual([])
+        })
+
+        it('are named where they differ, changing nothing, and only the kinds asked about', async () => {
+            shown[store] = outdated()
+            expect(await dashboard(store).pictureDifferences(wanted)).toEqual(NAMES.filter(name => name !== 'large promo tile'))
+            expect(await dashboard(store).pictureDifferences(wanted.filter(({ kind }) => kind === 'smallTile'))).toEqual(['small promo tile'])
+            expect(await dashboard(store).pictureDifferences([])).toEqual([])
+            expect(pixels(shown[store])).toEqual(pixels(outdated()))
+            expect(asked).toEqual([])
+        })
+
+        it("stop it when the store doesn't keep them", async () => {
+            mode = 'forgets'
+            // Edge shows each change as it goes in, and Chrome's page what it saved
+            await expect(dashboard(store).setPictures(wanted.slice(0, 1))).rejects.toThrow(store === 'edge' ? "didn't take the change to the listing's logo" : "didn't keep the pictures: icon")
+        })
+
+        it("stop it when the page doesn't show where they go, or asks for no file", async () => {
+            mode = 'no-chooser'
+            await expect(dashboard(store).setPictures(wanted)).rejects.toThrow(`didn't ask for a file for the listing's ${mark}`)
+            mode = 'no-pictures'
+            const problem = dashboard(store).setPictures(wanted)
+            await expect(problem).rejects.toThrow(FormProblem)
+            await expect(problem).rejects.toThrow("didn't show its listing's pictures")
+            expect(asked).toEqual([])
         })
     })
 
