@@ -54,7 +54,7 @@ The stores keep the pictures on an extension's page apart from its packages. A n
 
 A kind that isn't named stays as the store has it. One that's named takes the place of what's there, so a screenshot that isn't in the list goes. A missing file, or one of another size, stops a publish before anything runs. Only what a store doesn't show yet goes in.
 
-- Chrome's and Edge's APIs take no pictures, so these go in through their dashboards after the text, and they're submitted with the version. It opens the listing again and compares before it submits. When something isn't as expected it stops there, or at a terminal lists the files and waits while you put them in.
+- Chrome's and Edge's APIs take no pictures, so these go in through their dashboards after the text, and they're submitted with the version. It opens the listing again and compares before it submits. Both dashboards ask before they remove a picture, which can't be undone there, and keep each change in the draft at once, so a trial by hand changes the draft too. When something isn't as expected it stops there, or at a terminal lists the files and waits while you put them in.
 - AMO's API takes Firefox's. They go in once the version is submitted, and show at once.
 - Without a new version, `yarn publish:forms --save` puts them in Chrome's and Edge's drafts, which go in with the next submission, and `yarn publish:firefox:text` puts them on Firefox's page.
 

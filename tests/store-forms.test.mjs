@@ -106,8 +106,9 @@ const page = (title, body, script) => `<!doctype html><meta charset="utf-8"><tit
     ${script}</script>`
 
 // The pictures in Chrome's listing. This runs in the page. Each has a button that removes
-// it, and each kind a box that takes a file, hidden once there's no more room. None of it
-// is kept until the save.
+// it, once a dialog that's there all along, hidden, has asked about it, and each kind a
+// box that takes a file, hidden once there's no more room. Each change goes in at once and
+// leaves the save off, or in one mode waits for the save.
 async function chromePictures(mode, changed) {
     const pictures = await (await fetch('/api/chrome/pictures')).json()
     if (mode === 'no-pictures') return pictures
@@ -117,6 +118,15 @@ async function chromePictures(mode, changed) {
         return element
     }
     const button = (parent, set) => add(parent, 'div', set).setAttribute('role', 'button')
+    const dialog = add(document.body, 'div', { hidden: true, innerHTML: '<h2>Remove Image</h2><p>Are you sure you want to remove this image? This cannot be undone.</p><button>Cancel</button><button>Remove</button>' })
+    dialog.setAttribute('role', 'dialog')
+    const [cancel, remove] = dialog.querySelectorAll('button')
+    cancel.onclick = () => { dialog.hidden = true }
+    const ask = then => {
+        remove.onclick = () => { dialog.hidden = true; then() }
+        dialog.hidden = false
+    }
+    const keep = (action, about, body) => (mode === 'waits-for-save' ? changed() : fetch('/api/chrome/' + action + 'Picture?' + new URLSearchParams(about), { method: 'POST', body }))
     const main = document.querySelector('main')
     const KINDS = [['icon', 'Store icon', 'Drop icon here', 1], ['screenshots', 'Screenshot', 'Drop image here', 5], ['smallTile', 'Small promo tile', 'Drop image here', 1], ['largeTile', 'Marquee promo tile', 'Drop image here', 1]]
     for (const [kind, title, drop, most] of KINDS) {
@@ -128,7 +138,7 @@ async function chromePictures(mode, changed) {
                 const one = add(section, 'div')
                 add(add(one, 'div'), 'img', { src: picture.src, width: 80 })
                 const name = title + (most > 1 ? ' ' + (i + 1) : '')
-                button(one, { ariaLabel: 'Remove image ' + name, textContent: 'close', onclick: () => { list.splice(i, 1); draw(); changed() } })
+                button(one, { ariaLabel: 'Remove image ' + name, textContent: 'close', onclick: () => ask(async () => { await keep('remove', { kind, at: i }); list.splice(i, 1); draw() }) })
                 if (most > 1) for (const way of ['left', 'right']) button(one, { ariaLabel: 'Reorder image move ' + way + ': ' + name })
             })
             const input = add(section, 'input', { type: 'file', accept: 'image/*', hidden: true })
@@ -136,7 +146,12 @@ async function chromePictures(mode, changed) {
             button(section, { ariaLabel: 'Close image upload status', hidden: true })
             input.onchange = () => {
                 const reader = new FileReader()
-                reader.onload = () => setTimeout(() => { list.push({ name: input.files[0].name, src: reader.result }); draw(); changed() }, 200)
+                reader.onload = async () => {
+                    const [file] = input.files
+                    await keep('add', { kind, name: file.name }, file)
+                    list.push({ name: file.name, src: reader.result })
+                    draw()
+                }
                 reader.readAsDataURL(input.files[0])
             }
         }
@@ -469,16 +484,23 @@ describe.skipIf(whyNot)('the form filler, in Chrome', { timeout: 30_000 }, () =>
             const changed = NAMES.filter(name => name !== 'large promo tile')
             expect(await dashboard(store).setPictures(wanted)).toEqual(changed)
             expect(pixels(shown[store])).toEqual(pixels(right))
-            // Edge knows them by their names. It was asked for each change, and Chrome for one save.
+            // Edge knows them by their names
             if (store === 'edge') expect(Object.values(shown.edge).flat().map(({ name }) => name).toSorted()).toEqual(Object.values(right).flat().map(({ name }) => name).toSorted())
-            const changes = (action, kind, times) => Array(times).fill(`edge ${action}Picture ${kind}`)
-            const steps = [...changes('remove', 'logo', 1), ...changes('add', 'logo', 1), ...changes('add', 'smallTile', 1), ...changes('remove', 'screenshots', 3), ...changes('add', 'screenshots', 2)]
-            expect(asked).toEqual(store === 'edge' ? steps : ['chrome pictures'])
+            const changes = (action, kind, times) => Array(times).fill(`${store} ${action}Picture ${kind}`)
+            expect(asked).toEqual([...changes('remove', mark, 1), ...changes('add', mark, 1), ...changes('add', 'smallTile', 1), ...changes('remove', 'screenshots', 3), ...changes('add', 'screenshots', 2)])
 
             asked = []
             expect(await dashboard(store).setPictures(wanted)).toEqual([])
             expect(await dashboard(store).pictureDifferences(wanted)).toEqual([])
             expect(asked).toEqual([])
+        })
+
+        it.runIf(store === 'chrome')('go in with a save, should its page wait for one', async () => {
+            mode = 'waits-for-save'
+            shown[store] = outdated()
+            expect(await dashboard(store).setPictures(wanted)).toEqual(NAMES.filter(name => name !== 'large promo tile'))
+            expect(pixels(shown[store])).toEqual(pixels(right))
+            expect(asked).toEqual(['chrome pictures'])
         })
 
         it('are named where they differ, changing nothing, and only the kinds asked about', async () => {
@@ -492,7 +514,7 @@ describe.skipIf(whyNot)('the form filler, in Chrome', { timeout: 30_000 }, () =>
 
         it("stop it when the store doesn't keep them", async () => {
             mode = 'forgets'
-            // Edge shows each change as it goes in, and Chrome's page what it saved
+            // Edge's page shows what the store has after each change, and Chrome's what you did
             await expect(dashboard(store).setPictures(wanted.slice(0, 1))).rejects.toThrow(store === 'edge' ? "didn't take the change to the listing's logo" : "didn't keep the pictures: icon")
         })
 
