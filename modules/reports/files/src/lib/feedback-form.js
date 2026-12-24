@@ -34,20 +34,21 @@ export const PAGE_IDS = [
 /**
  * Starts the form on the page.
  * @param {any} page the window (its document, location, history, navigator, fetch and open), or a stand-in for one
+ * @param {() => (text: string) => string} makeHider hides the log's ids, as report.js's idHider hides #123
  */
-export function startReportForm(page = globalThis) {
+export function startReportForm(page = globalThis, makeHider = idHider) {
     const { document, location, history } = page
     const $ = id => document.getElementById(id)
     const form = $('fb-form')
     const s = JSON.parse(form.dataset.settings)
     const issues = `https://github.com/${s.publicRepo}/issues/new`
 
-    const details = readDetails(location.hash)
+    const { details = null, idsHidden = false } = readDetails(location.hash, s.logChars) || {}
     // Out of the address bar and the history, so the log doesn't linger there.
     if (location.hash) history.replaceState(null, '', location.pathname + location.search)
     // The same stand-ins for this report wherever its ids are hidden: in a
     // private report the person chose to hide them in, and always in a public one.
-    const hide = idHider()
+    const hide = makeHider()
     const hidden = details && { ...details, s: hide(details.s), l: hide(details.l) }
     const status = $('fb-status')
     const type = $('fb-type')
@@ -64,14 +65,20 @@ export function startReportForm(page = globalThis) {
     const sending = () => (details && include.checked ? (hideIds.checked ? hidden : details) : null)
     const preview = () => {
         const d = hideIds.checked ? hidden : details
-        if (d) $('fb-details-text').textContent = `${d.s}\n\n${d.l}`
+        if (d) $('fb-details-text').textContent = [d.s, d.l].filter(Boolean).join('\n\n')
     }
+    // the choices the details bring, made again once a send clears the form
+    const start = () => {
+        // the details come from the extension's "Report a problem"
+        if (details) type.value = 'bug'
+        // hidden before the page opened: there's nothing left to choose
+        if (idsHidden) hideIds.checked = hideIds.disabled = true
+        preview()
+    }
+    start()
     if (details) {
         $('fb-details').hidden = false
         $('fb-details-line').textContent = `${s.product} ${details.v} · ${details.b}`
-        preview()
-        // the details come from the extension's "Report a problem"
-        type.value = 'bug'
     } else {
         // no details: point the person at the extension's own button
         $('fb-from-extension').hidden = false
@@ -101,8 +108,7 @@ export function startReportForm(page = globalThis) {
             if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Failed')
             say(s.messages.sent, 'ok')
             form.reset()
-            preview()
-            if (details) type.value = 'bug'
+            start()
         } catch (err) {
             say(err instanceof Error && err.message !== 'Failed' ? err.message : 'Something went wrong. Try again?', 'err')
         } finally {
@@ -121,7 +127,7 @@ export function startReportForm(page = globalThis) {
         if (message) params.set('what-happened', message.slice(0, 1500))
         if (d) {
             params.set('version', `${d.v}, ${d.b}`)
-            params.set('status', d.s.slice(0, 1500))
+            if (d.s) params.set('status', d.s.slice(0, 1500))
         }
         let copied = false
         if (d?.l) {

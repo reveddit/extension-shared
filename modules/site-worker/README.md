@@ -1,0 +1,12 @@
+# site-worker
+
+The Worker of a site made of static files, for a repo that also takes [reports](../reports/README.md), whose handler, counting and settings it runs. Every such site runs the same Worker; it differs only in `shared.json` and its deploy config. A site with a Worker of its own takes only `reports`, and calls its handler. Synced into `src/lib/`, `worker/` and `test/`:
+
+- `report-worker.js`: the Worker's router. The deploy config sends only `/api/*` and the videos (`/assets/*.mp4`) to the Worker, and Cloudflare serves every page as a static file. `/api/feedback` takes a report (POST) or shows the inbox (GET), a video goes to `video-ranges.js`, and anything else gets a 404.
+- `video-ranges.js`: the site's videos, sent in the parts a browser asks for. Cloudflare serves a static file whole and ignores a request for part of one (`Range`), and Chrome and Edge then can't skip through a video. The Worker reads the video from the site's static files (`ASSETS`) and sends only the bytes asked for (206), 416 for a range past the end, or the whole file for several ranges or an `If-Range` that no longer matches. It stops reading the file once it has the range.
+- `worker/index.js`: the Worker's entry, and `Limits`, the Durable Object that counts the site's reports. Every report asks the same object, one at a time, so the caps hold everywhere at once. It keeps only the current hour's counts, as salted hashes of senders, and an alarm drops them within two hours. Node can't load this file, since it imports `cloudflare:workers`; the tests load `report-worker.js` and `report-counts.js`.
+- `test/*.test.mjs` (node's test runner): run with the repo's own report settings, and here once per case in `../reports/test-cases.json`. In a repo, one also checks that `deploy/cloudflare.config.ts` gives the Worker what it needs.
+
+## What each site keeps
+
+**Its deploy config**, `deploy/cloudflare.config.ts` for `cf deploy`: the Worker's name, the site's domain, the KV namespace's id. It points the entrypoint at `../worker/index.js`, sends `/api/*` and `/assets/*.mp4` to the Worker first (`runWorkerFirst: ["/api/*", "/assets/*.mp4"]`), serves the 404 page for a missing one, exports `Limits` as a Durable Object (SQLite storage), and binds `ASSETS` (the site's static files, `bindings.assets()`, which the videos are read from), `LIMITS` (the Durable Object), and what the handler needs (`FEEDBACK` and the two secrets). `deploy/package.json` declares `cf` and `wrangler`, whose node_modules the config's `cf/config` import resolves from.

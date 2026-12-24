@@ -20,7 +20,7 @@ for (const { name, settings } of CASES) {
     test(`the settings in ${name} are valid, and the page gets only the form's part of them`, () => {
         assert.deepEqual(settingsProblems(settings), [])
         const form = formSettings(settings)
-        assert.deepEqual(Object.keys(form).sort(), ['ids', 'messages', 'product', 'publicRepo'])
+        assert.deepEqual(Object.keys(form).sort(), ['ids', 'logChars', 'messages', 'product', 'publicRepo'])
         assert.ok(!JSON.stringify(form).includes(settings.privateRepo), "the private repository's name stays off the page")
     })
 }
@@ -50,7 +50,8 @@ test('wrong settings are refused before anything runs', () => {
     }
     assert.equal(problems({ product: ' ' }).length, 1)
     assert.equal(problems({ userLabel: 7 }).length, 1)
-    assert.equal(problems({ ids: 'post ids' }).length, 1)
+    for (const ids of ['post ids', 'post and', 'and post', 'post, comment', '']) assert.equal(problems({ ids }).length, 1, ids)
+    assert.deepEqual(problems({ ids: 'post and comment' }), [])
     assert.equal(problems({ typeNames: { bug: 'Bug report', idea: 'Idea' } }).length, 1)
     assert.equal(problems({ typeNames: { bug: '' } }).length, 1)
     assert.equal(problems({ messages: { thanks: 'Thanks!' } }).length, 1)
@@ -63,6 +64,8 @@ test('wrong settings are refused before anything runs', () => {
     assert.equal(caps({ keptPerHour: 2.5 }), 1)
     assert.equal(caps({ filedPerHour: '10' }), 1)
     assert.equal(caps({ perDay: 9 }), 1)
+    for (const logChars of [0, -1, 1.5, '50000', 50001]) assert.equal(problems({ logChars }).length, 1, String(logChars))
+    assert.deepEqual(problems({ logChars: 50000 }), [])
     assert.equal(problems({ accent: 'orange' }).length, 1)
     assert.deepEqual(problems({ typeNames: { bug: 'Bug report' }, messages: { sent: 'Sent!' }, accent: '#D93A00' }), [])
     const { privateRepo, ...missing } = fine
@@ -71,10 +74,12 @@ test('wrong settings are refused before anything runs', () => {
     assert.throws(() => formSettings({ ...fine, caps: {} }), /caps must be/)
 })
 
-test('the defaults fill in each type name and message a site leaves out', () => {
+test('the defaults fill in what a site leaves out', () => {
     const s = withDefaults({ ...fine, typeNames: { bug: 'Bug report' }, messages: { sent: 'Sent!' } })
     assert.deepEqual(s.typeNames, { bug: 'Bug report', feature: 'Idea', question: 'Question', other: 'Feedback' })
     assert.deepEqual(s.messages, { empty: 'Please say what happened.', sent: 'Sent!' })
     assert.match(s.accent, /^#[0-9a-f]{6}$/)
-    assert.equal(withDefaults({ ...fine, accent: '#d93a00' }).accent, '#d93a00')
+    assert.equal(s.logChars, 20000)
+    const own = withDefaults({ ...fine, accent: '#d93a00', logChars: 50000 })
+    assert.deepEqual([own.accent, own.logChars], ['#d93a00', 50000])
 })

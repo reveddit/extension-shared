@@ -27,14 +27,14 @@ const details = { v: '0.0.6', b: 'Chrome 142, macOS', s: 'Watching #111', l: '10
 // starts them, the form's submit button and the details box's <details>, and the
 // window's location, history, fetch, clipboard and open. `type` is the choice the
 // type list starts on ('' for a "Choose one" placeholder).
-function fakePage(settings, { hash = '', type = '', clipboard = true, answer = { status: 200, body: { ok: true } } } = {}) {
+function fakePage(settings, { hash = '', type = '', clipboard = true, answer = { status: 200, body: { ok: true } }, makeHider } = {}) {
     const listeners = {}
     const start = {
         'fb-from-extension': { hidden: true },
         'fb-details': { hidden: true },
         'fb-type': { value: type },
         'fb-include': { checked: true },
-        'fb-hide-ids': { checked: false },
+        'fb-hide-ids': { checked: false, disabled: false },
     }
     const el = Object.fromEntries(
         PAGE_IDS.map(id => [
@@ -56,10 +56,12 @@ function fakePage(settings, { hash = '', type = '', clipboard = true, answer = {
     const box = { open: false }
     el['fb-form'].dataset.settings = JSON.stringify(formSettings(settings))
     el['fb-form'].querySelector = selector => (selector === 'button[type="submit"]' ? submit : null)
-    // what a form's reset() puts back: the fields, as the markup starts them
+    // what a form's reset() puts back: each field's value or tick as the markup
+    // starts it, and nothing else about it
     el['fb-form'].reset = () => {
         for (const id of ['fb-message', 'fb-username', 'fb-email', 'fb-website']) el[id].value = ''
-        for (const id of ['fb-type', 'fb-include', 'fb-hide-ids']) Object.assign(el[id], start[id])
+        el['fb-type'].value = type
+        for (const id of ['fb-include', 'fb-hide-ids']) el[id].checked = start[id].checked
     }
     el['fb-details'].querySelector = selector => (selector === 'details' ? box : null)
 
@@ -75,7 +77,7 @@ function fakePage(settings, { hash = '', type = '', clipboard = true, answer = {
         navigator: clipboard ? { clipboard: { writeText: async text => void calls.copied.push(text) } } : {},
         open: (...args) => void calls.opened.push(args),
     }
-    startReportForm(win)
+    startReportForm(win, makeHider)
     const fire = async (id, type) => listeners[`${id} ${type}`]({ preventDefault() {} })
     return { el, submit, box, calls, fire, setAnswer: a => (answer = a) }
 }
@@ -124,6 +126,49 @@ for (const { name, settings } of CASES) {
             const opened = new URL(calls.opened[0][0])
             assert.equal(opened.searchParams.get('status'), shown.split('\n\n')[0])
             assert.equal(calls.copied[0], shown.split('\n\n')[1])
+        })
+
+        test('ids the extension hid come with the box ticked for good, and stay hidden in every report', async () => {
+            const came = { ...details, s: 'Watching #abc123', l: '10:05 check · #abc123 seen' }
+            const { el, calls, fire } = fakePage(settings, { hash: link({ ...came, h: true }) })
+            const box = () => [el['fb-hide-ids'].checked, el['fb-hide-ids'].disabled]
+            assert.deepEqual(box(), [true, true])
+            assert.equal(el['fb-details-text'].textContent, `${came.s}\n\n${came.l}`)
+            el['fb-message'].value = 'It stopped'
+            await fire('fb-form', 'submit')
+            // the stand-ins it came with, and not the mark that says so
+            assert.deepEqual(calls.sent[0].body.details, came)
+            assert.deepEqual(box(), [true, true])
+            // a link that says so of ids it shows gets them hidden here
+            const wrong = fakePage(settings, { hash: link({ ...details, h: true }) })
+            assert.deepEqual(ids(wrong.el['fb-details-text'].textContent), [])
+            // without the mark, the box is the person's to tick
+            const { el: own } = fakePage(settings, { hash: link(details) })
+            assert.deepEqual([own['fb-hide-ids'].checked, own['fb-hide-ids'].disabled], [false, false])
+        })
+
+        test('a site whose ids aren’t #123 gives its own way to hide them, one for each report', async () => {
+            let made = 0
+            const makeHider = () => {
+                made++
+                return text => text.replace(/\bt3_\w+/g, 'p_hidden')
+            }
+            const { el, calls, fire } = fakePage(settings, { hash: link({ ...details, s: '', l: 't3_abc gone · #7' }), makeHider })
+            assert.equal(el['fb-details-text'].textContent, 't3_abc gone · #7')
+            await fire('fb-github', 'click')
+            assert.equal(calls.copied[0], 'p_hidden gone · #7')
+            el['fb-hide-ids'].checked = true
+            await fire('fb-hide-ids', 'change')
+            assert.equal(el['fb-details-text'].textContent, 'p_hidden gone · #7')
+            assert.equal(made, 1)
+        })
+
+        test('with no status summary, the box shows the log alone and the public issue has none', async () => {
+            const { el, calls, fire } = fakePage(settings, { hash: link({ ...details, s: '' }) })
+            assert.equal(el['fb-details-text'].textContent, details.l)
+            await fire('fb-github', 'click')
+            assert.deepEqual([...new URL(calls.opened[0][0]).searchParams.keys()], ['template', 'version'])
+            assert.equal(calls.copied.length, 1)
         })
 
         test('sending privately posts the report, thanks the person, and starts the form over', async () => {

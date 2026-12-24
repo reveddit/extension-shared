@@ -243,13 +243,13 @@ for (const { name, settings } of CASES) {
         })
 
         test('sizes are capped, an unknown type is other, and details that are not an object are dropped', async () => {
-            await send({ type: '<script>', message: ` ${'m'.repeat(6000)} `, username: 'u'.repeat(150), email: 'e'.repeat(300), details: { ...details, l: 'l'.repeat(30000), extra: 'dropped' } })
+            await send({ type: '<script>', message: ` ${'m'.repeat(6000)} `, username: 'u'.repeat(150), email: 'e'.repeat(300), details: { ...details, l: 'l'.repeat(60000), extra: 'dropped' } })
             const [entry] = reports()
             assert.equal(entry.type, 'other')
             assert.equal(entry.message.length, 5000)
             assert.equal(entry.username.length, 100)
             assert.equal(entry.email.length, 200)
-            assert.equal(entry.details.l.length, 20000)
+            assert.equal(entry.details.l.length, s.logChars)
             assert.deepEqual(Object.keys(entry.details), ['v', 'b', 's', 'l'])
             await send({ type: 'question', message: 'q', details: 'not an object' })
             assert.equal(reports().find(r => r.type === 'question').details, undefined)
@@ -273,9 +273,20 @@ for (const { name, settings } of CASES) {
             assert.ok(body.includes('`````text\ns ````\n`````'), body)
         })
 
+        test('a status summary or a log that came empty leaves no empty block in the issue, nor blank lines in the inbox', async () => {
+            await send({ type: 'bug', message: 'only a log', details: { ...details, s: '' } })
+            await send({ type: 'bug', message: 'neither', details: { ...details, s: '', l: '' } })
+            const [log, neither] = dispatched.map(d => d.inputs.body)
+            const about = `**${s.product}** \`0.0.6\` · \`Chrome 142, macOS\``
+            assert.ok(log.includes(`${about}\n\n<details><summary>Diagnostic log</summary>\n\n\`\`\`text\n${details.l}\n\`\`\`\n\n</details>\n\n<sub>`), log)
+            assert.ok(neither.includes(`${about}\n\n<sub>`), neither)
+            assert.ok((await (await get('', await signIn())).text()).includes(`<pre>${details.l}</pre>`))
+        })
+
         test('the largest report fits what a workflow start accepts', async () => {
-            await send({ type: 'bug', message: 'm'.repeat(5000), username: 'u'.repeat(100), email: 'e'.repeat(200), details: { v: 'v'.repeat(40), b: 'b'.repeat(80), s: 's'.repeat(3000), l: 'l'.repeat(20000) } })
+            await send({ type: 'bug', message: 'm'.repeat(5000), username: 'u'.repeat(100), email: 'e'.repeat(200), details: { v: 'v'.repeat(40), b: 'b'.repeat(80), s: 's'.repeat(3000), l: 'l'.repeat(s.logChars) } })
             const { inputs } = dispatched[0]
+            assert.equal(reports()[0].details.l.length, s.logChars)
             assert.ok(inputs.title.length + inputs.body.length + inputs.labels.length < 65535)
         })
 

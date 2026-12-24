@@ -16,9 +16,14 @@ const DEFAULTS = {
     typeNames: { bug: 'Problem', feature: 'Idea', question: 'Question', other: 'Feedback' },
     // what the form says when the message is empty, and once a report is sent
     messages: { empty: 'Please say what happened.', sent: 'Sent. Thank you!' },
+    // the longest diagnostic log a report carries, in characters
+    logChars: 20000,
     // the inbox's badge
     accent: '#536471',
 }
+// The longest logChars may be: GitHub takes a new issue's text only up to 65,535
+// characters, which also holds the message and the rest
+const MOST_LOG_CHARS = 50000
 
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const isText = v => typeof v === 'string' && v.trim() !== ''
@@ -41,14 +46,17 @@ const RULES = {
     publicRepo: v => (isRepo(v) ? '' : 'publicRepo must be the public GitHub repository, as owner/name'),
     // the private repository whose workflow files each report as an issue
     privateRepo: v => (isRepo(v) ? '' : 'privateRepo must be the private GitHub repository reports are filed in, as owner/name'),
-    // what the log's ids (#123) name, for the form's "where post ids are now hidden"
-    ids: v => (typeof v === 'string' && /^[a-z]+$/.test(v) ? '' : 'ids must be the word for what an id names, like "post"'),
+    // what the log's ids name, for the form's "where post ids are now hidden"
+    ids: v =>
+        typeof v === 'string' && /^[a-z]+( and [a-z]+)*$/.test(v) ? '' : 'ids must be the word for what an id names, like "post" or "post and comment"',
     typeNames: v => (someOf(v, TYPES, isText) ? '' : `typeNames must name some of the types: ${TYPES.join(', ')}`),
     messages: v => (someOf(v, MESSAGES, isText) ? '' : `messages must give some of these a text: ${MESSAGES.join(', ')}`),
     caps: v =>
         someOf(v, CAPS, n => Number.isInteger(n) && n > 0) && CAPS.every(k => k in v)
             ? ''
             : 'caps must be { perSender, keptPerHour, filedPerHour }, each a whole number above 0',
+    logChars: v =>
+        Number.isInteger(v) && v > 0 && v <= MOST_LOG_CHARS ? '' : `logChars must be a whole number from 1 to ${MOST_LOG_CHARS}`,
     accent: v => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? '' : 'accent must be a color like #1d9bf0'),
 }
 const REQUIRED = ['origin', 'product', 'userLabel', 'publicRepo', 'privateRepo', 'ids', 'caps']
@@ -71,6 +79,7 @@ export function withDefaults(s) {
         ...s,
         typeNames: { ...DEFAULTS.typeNames, ...s.typeNames },
         messages: { ...DEFAULTS.messages, ...s.messages },
+        logChars: s.logChars || DEFAULTS.logChars,
         accent: s.accent || DEFAULTS.accent,
     }
 }
@@ -86,6 +95,6 @@ export function checkedSettings(s) {
 // its form's data-settings when it's built. Nothing else from the settings
 // reaches the page.
 export function formSettings(s) {
-    const { product, publicRepo, ids, messages } = checkedSettings(s)
-    return { product, publicRepo, ids, messages }
+    const { product, publicRepo, ids, messages, logChars } = checkedSettings(s)
+    return { product, publicRepo, ids, messages, logChars }
 }

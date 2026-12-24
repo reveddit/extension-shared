@@ -1,0 +1,7 @@
+{
+  "about": "The Worker of a site made of static files, for a repo that takes reports too: its router (/api/feedback), the Durable Object that counts reports for the whole site, and the site's videos, sent in the parts a browser asks for, with their tests. Its settings are the reports module's. A site with a Worker of its own takes only reports.",
+  "files": ["src/lib/report-worker.js", "src/lib/video-ranges.js", "worker/index.js"],
+  "tests": {
+    "node": ["test/report-worker.test.mjs", "test/video-ranges.test.mjs"]
+  }
+}

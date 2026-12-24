@@ -1,9 +1,8 @@
 // Synced from the shared source (see shared.json): change it there, not here.
 //
 // How many reports a site takes in an hour, counted in one place for the whole
-// site (the Limits Durable Object in worker/index.js), so the caps hold
-// everywhere at once. Plain JS, so node's test runner checks it without
-// Cloudflare's runtime.
+// site (its Worker's Durable Object), so the caps hold everywhere at once. Plain
+// JS, so node's test runner checks it without Cloudflare's runtime.
 
 export const hourOf = (t = Date.now()) => Math.floor(t / 3600000)
 

@@ -1,0 +1,8 @@
+{
+  "about": "Hides which posts and comments a diagnostic log is about: Reddit's ids, wherever they stand in it, become stand-ins. For the extension that writes the log and for the report form that can make it public. No settings.",
+  "files": ["src/lib/reddit-ids.js"],
+  "tests": {
+    "vitest": ["scripts/reddit-ids.test.mjs"],
+    "node": ["test/reddit-ids.test.mjs"]
+  }
+}

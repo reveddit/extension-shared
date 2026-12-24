@@ -1,8 +1,8 @@
 // Synced from the shared source (see shared.json): change it there, not here.
 //
 // The details the extension's "Report a problem" link carries (its report.ts),
-// and hiding the ids in them. Plain JS, so the report page and node's test
-// runner share it.
+// and hiding the ids in them. Plain JS, so the report page, the form's handler
+// and node's test runner share it.
 
 /**
  * @typedef {{ v: string, b: string, s: string, l: string }} Details
@@ -10,20 +10,31 @@
  */
 
 /**
- * The details after `#r=` in the link: base64url JSON. Anything malformed is
- * null, and each field is capped as the form's handler caps it.
- * @param {string} hash location.hash
- * @returns {Details | null}
+ * Each field as text, cut to the size the page and the handler both take.
+ * @param {any} d
+ * @param {number} logChars the longest log (report-settings.js)
+ * @returns {Details}
  */
-export function readDetails(hash) {
+export function cutDetails(d, logChars) {
+    const text = (x, max) => (typeof x === 'string' ? x.slice(0, max) : '')
+    return { v: text(d.v, 40), b: text(d.b, 80), s: text(d.s, 3000), l: text(d.l, logChars) }
+}
+
+/**
+ * The details after `#r=` in the link: base64url JSON, null when malformed.
+ * `h` in it says the extension hid the ids before opening the link.
+ * @param {string} hash location.hash
+ * @param {number} logChars
+ * @returns {{ details: Details, idsHidden: boolean } | null}
+ */
+export function readDetails(hash, logChars) {
     const m = /^#r=([A-Za-z0-9_-]+)$/.exec(hash)
     if (!m) return null
     try {
         const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))
         const d = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))))
         if (!d || typeof d !== 'object') return null
-        const text = (x, max) => (typeof x === 'string' ? x.slice(0, max) : '')
-        return { v: text(d.v, 40), b: text(d.b, 80), s: text(d.s, 3000), l: text(d.l, 20000) }
+        return { details: cutDetails(d, logChars), idsHidden: d.h === true }
     } catch {
         return null
     }

@@ -26,5 +26,18 @@
       "caps": { "perSender": 5, "keptPerHour": 30, "filedPerHour": 10 },
       "accent": "#1d9bf0"
     }
+  },
+  {
+    "name": "the longest log, and two kinds of id",
+    "settings": {
+      "origin": "https://feedback.example.net",
+      "product": "example real-time",
+      "userLabel": "Example user",
+      "publicRepo": "example/real-time",
+      "privateRepo": "example/reports",
+      "ids": "post and comment",
+      "caps": { "perSender": 5, "keptPerHour": 30, "filedPerHour": 10 },
+      "logChars": 50000
+    }
   }
 ]

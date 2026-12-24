@@ -19,10 +19,11 @@
 // env: FEEDBACK (KV, the reports as fb_*), FEEDBACK_KEY (the inbox's key and
 // the counts' salt), and GITHUB_TOKEN (Actions read and write on the private
 // repository only). Without the token a report is only kept.
+import { cutDetails } from './report.js'
 import { checkedSettings, TYPES } from './report-settings.js'
 
-// a report with the longest log the extension sends is about 30 KB
-export const MAX_BODY_BYTES = 64 * 1024
+// a report with the longest log a site may take (logChars) is about 60 KB
+export const MAX_BODY_BYTES = 128 * 1024
 // The private repository's workflow (.github/workflows/file-report.yml there)
 // opens the issue. Opened with this token it would be the developer's own
 // doing, and GitHub doesn't tell anyone about their own activity; opened by
@@ -161,7 +162,12 @@ export function reportsHandler(settings) {
             '',
             `**${name}**${who ? ` · ${who}` : ''}`,
             ...(e.details
-                ? ['', `**${s.product}** ${code(e.details.v)} · ${code(e.details.b)}`, '', fenced(e.details.s), '', '<details><summary>Diagnostic log</summary>', '', fenced(e.details.l), '', '</details>']
+                ? [
+                      '',
+                      `**${s.product}** ${code(e.details.v)} · ${code(e.details.b)}`,
+                      ...(e.details.s ? ['', fenced(e.details.s)] : []),
+                      ...(e.details.l ? ['', '<details><summary>Diagnostic log</summary>', '', fenced(e.details.l), '', '</details>'] : []),
+                  ]
                 : []),
             '',
             `<sub>Report ${key}</sub>`,
@@ -231,9 +237,7 @@ export function reportsHandler(settings) {
             email: text(email, 200).trim(),
             ts: new Date().toISOString(),
             // what the extension's "Report a problem" link brought along, if the person kept it
-            ...(details && typeof details === 'object'
-                ? { details: { v: text(details.v, 40), b: text(details.b, 80), s: text(details.s, 3000), l: text(details.l, 20000) } }
-                : {}),
+            ...(details && typeof details === 'object' ? { details: cutDetails(details, s.logChars) } : {}),
         }
 
         const key = `fb_${entry.ts}_${crypto.randomUUID().slice(0, 8)}`
@@ -336,7 +340,7 @@ ${entries
         e => `<div class="entry${e.read ? ' read' : ''}">
 <div class="meta"><span class="badge">${esc(e.type)}</span> <span class="time" data-ts="${esc(e.ts)}">${esc(e.ts)}</span>${e.username ? ` · ${esc(e.username)}` : ''}${e.email ? ` · ${esc(e.email)}` : ''}</div>
 <div class="msg">${esc(e.message)}</div>
-${e.details ? `<details class="det"><summary>${esc(s.product)} ${esc(e.details.v)} · ${esc(e.details.b)}</summary><pre>${esc(e.details.s)}\n\n${esc(e.details.l)}</pre></details>` : ''}
+${e.details ? `<details class="det"><summary>${esc(s.product)} ${esc(e.details.v)} · ${esc(e.details.b)}</summary><pre>${esc([e.details.s, e.details.l].filter(Boolean).join('\n\n'))}</pre></details>` : ''}
 <div class="actions">
     ${e.filed ? `<a class="btn" rel="noreferrer" href="https://github.com/${esc(s.privateRepo)}/issues?q=${encodeURIComponent(e.id)}">GitHub issue</a>` : ''}
     <a class="btn" href="?action=read&id=${encodeURIComponent(e.id)}">${e.read ? 'Mark unread' : 'Mark read'}</a>
