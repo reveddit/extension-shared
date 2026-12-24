@@ -1,8 +1,8 @@
 // Synced from the shared source (see shared.json): change it there, not here.
 //
-// The details the extension's "Report a problem" link carries (its report.ts),
-// and hiding the ids in them. Plain JS, so the report page, the form's handler
-// and node's test runner share it.
+// The details the extension's "Report a problem" brings (its report.ts), and
+// hiding the ids in them. Plain JS, so the report page, the form's handler and
+// node's test runner share it.
 
 /**
  * @typedef {{ v: string, b: string, s: string, l: string }} Details
@@ -21,8 +21,17 @@ export function cutDetails(d, logChars) {
 }
 
 /**
+ * The details as the form uses them, null when they're none. `h` in them says
+ * the extension hid the ids before opening the form.
+ * @param {any} d
+ * @param {number} logChars
+ * @returns {{ details: Details, idsHidden: boolean } | null}
+ */
+export const givenDetails = (d, logChars) =>
+    d && typeof d === 'object' ? { details: cutDetails(d, logChars), idsHidden: d.h === true } : null
+
+/**
  * The details after `#r=` in the link: base64url JSON, null when malformed.
- * `h` in it says the extension hid the ids before opening the link.
  * @param {string} hash location.hash
  * @param {number} logChars
  * @returns {{ details: Details, idsHidden: boolean } | null}
@@ -32,9 +41,7 @@ export function readDetails(hash, logChars) {
     if (!m) return null
     try {
         const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))
-        const d = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))))
-        if (!d || typeof d !== 'object') return null
-        return { details: cutDetails(d, logChars), idsHidden: d.h === true }
+        return givenDetails(JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)))), logChars)
     } catch {
         return null
     }

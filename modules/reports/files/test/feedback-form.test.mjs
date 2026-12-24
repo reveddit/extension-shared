@@ -27,7 +27,7 @@ const details = { v: '0.0.6', b: 'Chrome 142, macOS', s: 'Watching #111', l: '10
 // starts them, the form's submit button and the details box's <details>, and the
 // window's location, history, fetch, clipboard and open. `type` is the choice the
 // type list starts on ('' for a "Choose one" placeholder).
-function fakePage(settings, { hash = '', type = '', clipboard = true, answer = { status: 200, body: { ok: true } }, makeHider } = {}) {
+function fakePage(settings, { hash = '', given, type = '', clipboard = true, answer = { status: 200, body: { ok: true } }, makeHider } = {}) {
     const listeners = {}
     const start = {
         'fb-from-extension': { hidden: true },
@@ -77,7 +77,7 @@ function fakePage(settings, { hash = '', type = '', clipboard = true, answer = {
         navigator: clipboard ? { clipboard: { writeText: async text => void calls.copied.push(text) } } : {},
         open: (...args) => void calls.opened.push(args),
     }
-    startReportForm(win, makeHider)
+    startReportForm(win, makeHider, given)
     const fire = async (id, type) => listeners[`${id} ${type}`]({ preventDefault() {} })
     return { el, submit, box, calls, fire, setAnswer: a => (answer = a) }
 }
@@ -109,6 +109,22 @@ for (const { name, settings } of CASES) {
             const bad = fakePage(settings, { hash: '#r=***' })
             assert.deepEqual(bad.calls.replaced, [[null, '', '/feedback']])
             assert.equal(bad.el['fb-from-extension'].hidden, false)
+        })
+
+        test('details the page got from the extension itself do what a link’s do, and the address stays as it is', async () => {
+            const { el, calls, fire } = fakePage(settings, { given: { ...details, h: true, l: 5, extra: 'x' } })
+            assert.equal(el['fb-details'].hidden, false)
+            assert.equal(el['fb-from-extension'].hidden, true)
+            assert.equal(el['fb-hide-ids'].disabled, true)
+            assert.deepEqual(calls.replaced, [])
+            el['fb-message'].value = 'It stopped'
+            await fire('fb-form', 'submit')
+            // each as text, and nothing more than the form takes
+            assert.deepEqual(Object.keys(calls.sent[0].body.details), ['v', 'b', 's', 'l'])
+            assert.equal(calls.sent[0].body.details.l, '')
+            // none of its own: the link's, if it has any
+            assert.equal(fakePage(settings, { given: null, hash: link(details) }).el['fb-details'].hidden, false)
+            assert.equal(fakePage(settings, { given: null }).el['fb-from-extension'].hidden, false)
         })
 
         test('hiding ids hides them in the status summary and the log, with the stand-ins a public issue gets', async () => {

@@ -1,15 +1,15 @@
 // Synced from the shared source (see shared.json): change it there, not here.
 //
 // The report page's script, which the page's <script> starts with
-// startReportForm(). The extension's "Report a problem" link carries details
-// after #r= (its report.ts): the version, browser, status summary and
-// diagnostic log. They never leave the page unless the person sends them:
-// privately to /api/feedback (feedback-handler.js), or in their own public
-// GitHub issue.
+// startReportForm(). The extension's "Report a problem" brings details (its
+// report.ts): the version, browser, status summary and diagnostic log. The page
+// hands them over, or the link carries them after #r=. The page sends them only
+// when the person does: privately to /api/feedback (feedback-handler.js), or in
+// their own public GitHub issue.
 //
 // The page has the elements PAGE_IDS names, and its form carries what
 // formSettings gives (report-settings.js) in its data-settings.
-import { idHider, readDetails } from './report.js'
+import { givenDetails, idHider, readDetails } from './report.js'
 
 // The elements the page has, by id. fb-from-extension is the hint shown when no
 // details came: a visit that didn't come from the extension, or a browser that
@@ -35,16 +35,18 @@ export const PAGE_IDS = [
  * Starts the form on the page.
  * @param {any} page the window (its document, location, history, navigator, fetch and open), or a stand-in for one
  * @param {() => (text: string) => string} makeHider hides the log's ids, as report.js's idHider hides #123
+ * @param {any} given the details, where the page got them from the extension itself and not in its link
  */
-export function startReportForm(page = globalThis, makeHider = idHider) {
+export function startReportForm(page = globalThis, makeHider = idHider, given = null) {
     const { document, location, history } = page
     const $ = id => document.getElementById(id)
     const form = $('fb-form')
     const s = JSON.parse(form.dataset.settings)
     const issues = `https://github.com/${s.publicRepo}/issues/new`
 
-    const { details = null, idsHidden = false } = readDetails(location.hash, s.logChars) || {}
-    // Out of the address bar and the history, so the log doesn't linger there.
+    const { details = null, idsHidden = false } = givenDetails(given, s.logChars) || readDetails(location.hash, s.logChars) || {}
+    // Out of the address bar and this tab's back and forward. The browser's
+    // history still has the link as it was opened, and may be synced.
     if (location.hash) history.replaceState(null, '', location.pathname + location.search)
     // The same stand-ins for this report wherever its ids are hidden: in a
     // private report the person chose to hide them in, and always in a public one.
