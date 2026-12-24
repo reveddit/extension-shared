@@ -58,6 +58,9 @@ const RULES = {
     logChars: v =>
         Number.isInteger(v) && v > 0 && v <= MOST_LOG_CHARS ? '' : `logChars must be a whole number from 1 to ${MOST_LOG_CHARS}`,
     accent: v => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? '' : 'accent must be a color like #1d9bf0'),
+    // the extension the form asks for a report's details, by its id in the Chrome Web Store
+    extensionId: v =>
+        typeof v === 'string' && /^[a-p]{32}$/.test(v) ? '' : "extensionId must be the extension's id in the Chrome Web Store, 32 letters from a to p",
 }
 const REQUIRED = ['origin', 'product', 'userLabel', 'publicRepo', 'privateRepo', 'ids', 'caps']
 
@@ -95,6 +98,6 @@ export function checkedSettings(s) {
 // its form's data-settings when it's built. Nothing else from the settings
 // reaches the page.
 export function formSettings(s) {
-    const { product, publicRepo, ids, messages, logChars } = checkedSettings(s)
-    return { product, publicRepo, ids, messages, logChars }
+    const { product, publicRepo, ids, messages, logChars, extensionId } = checkedSettings(s)
+    return { product, publicRepo, ids, messages, logChars, extensionId }
 }

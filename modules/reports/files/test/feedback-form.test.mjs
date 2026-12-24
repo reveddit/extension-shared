@@ -2,8 +2,9 @@
 //
 // The report page's script (src/lib/feedback-form.js) on a stand-in page, with
 // this repo's settings (in the shared source, each of its test cases): the hint
-// when no details came, the details box, hiding ids, sending privately, and the
-// public issue. In a repo, also that its report page has what the script needs.
+// when no details came, the details box, asking the extension for them, hiding
+// ids, sending privately, and the public issue. In a repo, also that its report
+// page has what the script needs.
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'fs'
@@ -26,8 +27,10 @@ const details = { v: '0.0.6', b: 'Chrome 142, macOS', s: 'Watching #111', l: '10
 // A stand-in page: the elements the script finds by id, as the page's markup
 // starts them, the form's submit button and the details box's <details>, and the
 // window's location, history, fetch, clipboard and open. `type` is the choice the
-// type list starts on ('' for a "Choose one" placeholder).
-function fakePage(settings, { hash = '', given, type = '', clipboard = true, answer = { status: 200, body: { ok: true } }, makeHider } = {}) {
+// type list starts on ('' for a "Choose one" placeholder). With `extension`, the
+// browser lets the page ask an extension, which has these details, or null for
+// none; the test calls each of `calls.asked`'s `answer` itself, as it comes later.
+function fakePage(settings, { hash = '', given, extension, type = '', clipboard = true, answer = { status: 200, body: { ok: true } }, makeHider } = {}) {
     const listeners = {}
     const start = {
         'fb-from-extension': { hidden: true },
@@ -65,8 +68,10 @@ function fakePage(settings, { hash = '', given, type = '', clipboard = true, ans
     }
     el['fb-details'].querySelector = selector => (selector === 'details' ? box : null)
 
-    const calls = { replaced: [], sent: [], opened: [], copied: [] }
+    const calls = { replaced: [], sent: [], opened: [], copied: [], asked: [] }
+    const ask = (id, message, done) => void calls.asked.push({ id, message, answer: () => done(extension ?? undefined) })
     const win = {
+        ...(extension !== undefined && { chrome: { runtime: { sendMessage: ask } } }),
         document: { getElementById: id => el[id] ?? null },
         location: { hash, pathname: '/feedback', search: '' },
         history: { replaceState: (...args) => void calls.replaced.push(args) },
@@ -125,6 +130,45 @@ for (const { name, settings } of CASES) {
             // none of its own: the link's, if it has any
             assert.equal(fakePage(settings, { given: null, hash: link(details) }).el['fb-details'].hidden, false)
             assert.equal(fakePage(settings, { given: null }).el['fb-from-extension'].hidden, false)
+        })
+
+        test('with none from the page or the link, the form asks the extension, and shows what it gives or the hint', async () => {
+            const folder = 'abcdefghijklmnopabcdefghijklmnop'
+            // the store's copy, by the settings, and one loaded from a folder, which its link names
+            for (const [hash, id] of [['', s.extensionId], [`#from=${folder}`, folder]]) {
+                if (!id) continue
+                const { el, calls, fire } = fakePage(settings, { hash, extension: details })
+                const shown = () => [!el['fb-details'].hidden, !el['fb-from-extension'].hidden]
+                assert.deepEqual(calls.asked.map(({ id, message }) => ({ id, message })), [{ id, message: { action: 'report-details' } }])
+                assert.deepEqual(calls.replaced, hash ? [[null, '', '/feedback']] : [])
+                // neither until it answers
+                assert.deepEqual(shown(), [false, false])
+                calls.asked[0].answer()
+                assert.deepEqual(shown(), [true, false])
+                assert.equal(el['fb-details-text'].textContent, `${details.s}\n\n${details.l}`)
+                el['fb-message'].value = 'It stopped'
+                await fire('fb-form', 'submit')
+                assert.deepEqual(calls.sent[0].body.details, details)
+
+                // it has none: a visit that didn't come from its button
+                const none = fakePage(settings, { hash, extension: null })
+                none.calls.asked[0].answer()
+                assert.deepEqual([none.el['fb-details'].hidden, none.el['fb-from-extension'].hidden], [true, false])
+            }
+        })
+
+        test('the form asks no extension when the details are here already, or when it knows of none', () => {
+            for (const from of [{ given: details }, { hash: link(details) }]) {
+                const { el, calls } = fakePage(settings, { ...from, extension: { ...details, l: 'another' } })
+                assert.deepEqual(calls.asked, [])
+                assert.equal(el['fb-details-text'].textContent, `${details.s}\n\n${details.l}`)
+            }
+            const { extensionId, ...others } = settings
+            for (const hash of ['', '#from=', '#from=../elsewhere', `#from=${'z'.repeat(32)}`]) {
+                const { el, calls } = fakePage(others, { hash, extension: details })
+                assert.deepEqual(calls.asked, [], hash)
+                assert.equal(el['fb-from-extension'].hidden, false)
+            }
         })
 
         test('hiding ids hides them in the status summary and the log, with the stand-ins a public issue gets', async () => {

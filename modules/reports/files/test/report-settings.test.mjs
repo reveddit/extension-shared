@@ -19,8 +19,9 @@ const CASES = process.env.REPORTS_TEST_CASES
 for (const { name, settings } of CASES) {
     test(`the settings in ${name} are valid, and the page gets only the form's part of them`, () => {
         assert.deepEqual(settingsProblems(settings), [])
-        const form = formSettings(settings)
-        assert.deepEqual(Object.keys(form).sort(), ['ids', 'logChars', 'messages', 'product', 'publicRepo'])
+        const form = JSON.parse(JSON.stringify(formSettings(settings)))
+        const asks = settings.extensionId ? ['extensionId'] : []
+        assert.deepEqual(Object.keys(form).sort(), [...asks, 'ids', 'logChars', 'messages', 'product', 'publicRepo'])
         assert.ok(!JSON.stringify(form).includes(settings.privateRepo), "the private repository's name stays off the page")
     })
 }
@@ -67,6 +68,8 @@ test('wrong settings are refused before anything runs', () => {
     for (const logChars of [0, -1, 1.5, '50000', 50001]) assert.equal(problems({ logChars }).length, 1, String(logChars))
     assert.deepEqual(problems({ logChars: 50000 }), [])
     assert.equal(problems({ accent: 'orange' }).length, 1)
+    for (const extensionId of ['', 'example', 'a'.repeat(31), 'z'.repeat(32), `${'a'.repeat(32)}/`]) assert.equal(problems({ extensionId }).length, 1, extensionId)
+    assert.deepEqual(problems({ extensionId: 'abcdefghijklmnopabcdefghijklmnop' }), [])
     assert.deepEqual(problems({ typeNames: { bug: 'Bug report' }, messages: { sent: 'Sent!' }, accent: '#D93A00' }), [])
     const { privateRepo, ...missing } = fine
     assert.ok(settingsProblems(missing).includes('privateRepo is missing'))

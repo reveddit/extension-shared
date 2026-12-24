@@ -15,7 +15,7 @@
     }
   },
   {
-    "name": "the sites' caps, post ids, and the default type names and messages",
+    "name": "the sites' caps, post ids, the default type names and messages, and an extension to ask",
     "settings": {
       "origin": "https://reports.example.org",
       "product": "Sample App",
@@ -24,7 +24,8 @@
       "privateRepo": "Sample/reports",
       "ids": "post",
       "caps": { "perSender": 5, "keptPerHour": 30, "filedPerHour": 10 },
-      "accent": "#1d9bf0"
+      "accent": "#1d9bf0",
+      "extensionId": "ponmlkjihgfedcbaponmlkjihgfedcba"
     }
   },
   {

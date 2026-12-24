@@ -47,6 +47,24 @@ export function readDetails(hash, logChars) {
     }
 }
 
+/**
+ * Asks the extension with this id for the details its "Report a problem" left,
+ * and gives them to `done`, or nothing when there are none. Only Chrome and Edge
+ * let a page ask, and only an installed extension whose manifest names the page
+ * (externally_connectable): elsewhere the page has no chrome.runtime.
+ * @param {any} page the window
+ * @param {string | undefined} id
+ * @param {(details?: any) => void} done
+ */
+export function askExtension(page, id, done) {
+    const runtime = page.chrome?.runtime
+    if (!id || !runtime?.sendMessage) return done()
+    runtime.sendMessage(id, { action: 'report-details' }, details => {
+        void runtime.lastError // not installed, or a version from before pages could ask
+        done(details)
+    })
+}
+
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz'
 const randomStandIn = () => {
     const bytes = crypto.getRandomValues(new Uint8Array(6))

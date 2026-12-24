@@ -3,13 +3,13 @@
 // The report page's script, which the page's <script> starts with
 // startReportForm(). The extension's "Report a problem" brings details (its
 // report.ts): the version, browser, status summary and diagnostic log. The page
-// hands them over, or the link carries them after #r=. The page sends them only
-// when the person does: privately to /api/feedback (feedback-handler.js), or in
-// their own public GitHub issue.
+// hands them over, or the link carries them after #r=, or the form asks the
+// extension for them. The page sends them only when the person does: privately to
+// /api/feedback (feedback-handler.js), or in their own public GitHub issue.
 //
 // The page has the elements PAGE_IDS names, and its form carries what
 // formSettings gives (report-settings.js) in its data-settings.
-import { givenDetails, idHider, readDetails } from './report.js'
+import { askExtension, givenDetails, idHider, readDetails } from './report.js'
 
 // The elements the page has, by id. fb-from-extension is the hint shown when no
 // details came: a visit that didn't come from the extension, or a browser that
@@ -44,14 +44,20 @@ export function startReportForm(page = globalThis, makeHider = idHider, given = 
     const s = JSON.parse(form.dataset.settings)
     const issues = `https://github.com/${s.publicRepo}/issues/new`
 
-    const { details = null, idsHidden = false } = givenDetails(given, s.logChars) || readDetails(location.hash, s.logChars) || {}
+    const came = givenDetails(given, s.logChars) || readDetails(location.hash, s.logChars)
+    // A copy of the extension loaded from a folder has an id of its own, which its link names
+    const extensionId = /^#from=([a-p]{32})$/.exec(location.hash)?.[1] || s.extensionId
     // Out of the address bar and this tab's back and forward. The browser's
     // history still has the link as it was opened, and may be synced.
     if (location.hash) history.replaceState(null, '', location.pathname + location.search)
-    // The same stand-ins for this report wherever its ids are hidden: in a
-    // private report the person chose to hide them in, and always in a public one.
+    // The details, whether the extension hid their ids, and the same details with
+    // them hidden: none until fill() has them. The stand-ins are the same for this
+    // report wherever its ids are hidden: in a private report the person chose to
+    // hide them in, and always in a public one.
+    let details = null
+    let idsHidden = false
+    let hidden = null
     const hide = makeHider()
-    const hidden = details && { ...details, s: hide(details.s), l: hide(details.l) }
     const status = $('fb-status')
     const type = $('fb-type')
     const include = $('fb-include')
@@ -77,14 +83,20 @@ export function startReportForm(page = globalThis, makeHider = idHider, given = 
         if (idsHidden) hideIds.checked = hideIds.disabled = true
         preview()
     }
-    start()
-    if (details) {
-        $('fb-details').hidden = false
-        $('fb-details-line').textContent = `${s.product} ${details.v} · ${details.b}`
-    } else {
-        // no details: point the person at the extension's own button
-        $('fb-from-extension').hidden = false
+    const fill = got => {
+        if (got) {
+            ;({ details, idsHidden } = got)
+            hidden = { ...details, s: hide(details.s), l: hide(details.l) }
+            $('fb-details').hidden = false
+            $('fb-details-line').textContent = `${s.product} ${details.v} · ${details.b}`
+        } else {
+            // no details: point the person at the extension's own button
+            $('fb-from-extension').hidden = false
+        }
+        start()
     }
+    if (came) fill(came)
+    else askExtension(page, extensionId, answer => fill(givenDetails(answer, s.logChars)))
     hideIds.addEventListener('change', preview)
 
     form.addEventListener('submit', async e => {
