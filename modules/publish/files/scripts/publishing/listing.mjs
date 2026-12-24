@@ -8,7 +8,7 @@ import fs from 'fs'
 import path from 'path'
 import {
     DESCRIPTION, ROOT, SETTINGS, c, copyToClipboard, descriptionChangedSince, getManifest, isInteractive, logPublishEvent,
-    openUrl, prompt, readDescription, requireEnv, stop, wouldStop,
+    openUrl, prompt, readDescription, reportReview, requireEnv, stop, wouldStop,
 } from './common.mjs'
 import { STORE_NAMES } from './settings.mjs'
 import { ChromeNotStarted, hasProfile, openForSignIn, openPublishingChrome } from './publishing-chrome.mjs'
@@ -21,7 +21,7 @@ const IDS = {
 }
 export const hasForms = store => store in IDS
 
-const NO_CHROME = "There is no publishing Chrome on this computer to fill in the stores' forms with."
+const NO_CHROME = "There is no publishing Chrome on this computer, the one that's signed in to the stores' dashboards."
 const LOGIN = `Run ${c.bold('yarn publish:login')} and sign in, then run this again.`
 
 // Trouble that's over once you've seen to it: a login, or a window that's in the way
@@ -109,6 +109,19 @@ async function putRight(yours) {
     return true
 }
 
+// Runs `use(dashboard)` at one store, and answers with what that does. When it `asks`,
+// what needs you can be put right first. Any other trouble is thrown.
+export async function atDashboard(store, use, asks = isInteractive()) {
+    if (!hasProfile()) throw new SignInNeeded(NO_CHROME)
+    for (;;) {
+        const [{ result, error }] = await eachDashboard([store], (_, dashboard) => use(dashboard))
+        if (!error) return result
+        if (!asks || !needsYou(error)) throw error
+        console.log(c.yellow(error.message))
+        if (!(await putRight([{ store, error }]))) throw error
+    }
+}
+
 // Before publish:all's checks, which can take a while: whether the steps of these
 // stores will be able to fill in their forms
 export async function checkDashboards(stores) {
@@ -158,7 +171,7 @@ export async function reportForms(stores, save = false) {
     const answers = await eachDashboard(stores, async (store, dashboard) =>
         save
             ? { boxes: await dashboard.fill(answersFor(store)), stops: [] }
-            : { ...(await dashboard.differences(answersFor(store))), inReview: await dashboard.inReview().catch(() => null) },
+            : { ...(await dashboard.differences(answersFor(store))), inReview: await dashboard.versionInReview().catch(() => null) },
     )
     for (const { store, result, error } of answers) {
         const name = dashboardName(store)
@@ -171,7 +184,7 @@ export async function reportForms(stores, save = false) {
         else if (boxes.length) console.log(c.yellow(`⚠ ${name}: signed in, and these differ from the files: ${boxes.join(', ')}`))
         else if (!stops.length) console.log(c.green(`✔ ${name}: signed in, and its forms have the files' text`))
         for (const why of stops) wouldStop(why, store)
-        if (inReview) wouldStop(`${name} has a version in review, and won't take another until that's over.`, store)
+        if (inReview) reportReview(store, inReview)
         if (inReview === null) console.log(c.yellow(`⚠ ${name} didn't show whether a version is in review, which would stop a publish.`))
     }
     return answers
@@ -187,24 +200,16 @@ export async function compareListing(store) {
     process.exitCode = 1
 }
 
-// Has the publishing Chrome fill in the store's forms. Null once they hold the
-// files' text, else the error that says why not.
+// Has the publishing Chrome fill in the store's forms, until they hold the files' text
 async function fillForms(store) {
-    if (!hasProfile()) return new SignInNeeded(NO_CHROME)
     for (;;) {
         assertAnswers([store]) // again, as the files can have changed since the run began
         const answers = answersFor(store)
-        const [{ result: changed, error }] = await eachDashboard([store], (_, dashboard) => dashboard.fill(answers))
-        if (!error) {
-            if (changed.length) logPublishEvent({ store, event: 'forms saved', forms: changed })
-            console.log(c.green(changed.length ? `✔ Filled in and saved: ${changed.join(', ')}` : "✔ The forms already have the files' text"))
-            if (JSON.stringify(answersFor(store)) === JSON.stringify(answers)) return null
-            console.log(c.yellow('The files changed while their text was going in, so it goes in again...'))
-            continue
-        }
-        if (!needsYou(error) || !isInteractive()) return error
-        console.log(c.yellow(error.message))
-        if (!(await putRight([{ store, error }]))) return error
+        const changed = await atDashboard(store, dashboard => dashboard.fill(answers))
+        if (changed.length) logPublishEvent({ store, event: 'forms saved', forms: changed })
+        console.log(c.green(changed.length ? `✔ Filled in and saved: ${changed.join(', ')}` : "✔ The forms already have the files' text"))
+        if (JSON.stringify(answersFor(store)) === JSON.stringify(answers)) return
+        console.log(c.yellow('The files changed while their text was going in, so it goes in again...'))
     }
 }
 
@@ -212,7 +217,7 @@ async function fillForms(store) {
 // what the API can't do, `save` how to keep the edit for the submission, and `enter`
 // is the prompt.
 export async function setListing({ store, commit, url, explain, save, enter }) {
-    const error = await fillForms(store)
+    const error = await fillForms(store).catch(error => error)
     if (!error) return stopIfNoteChanged(store, commit)
     if (!isInteractive()) stop(`${error.message} Nothing was submitted.`, hintFor(error), `the store's forms weren't filled in: ${error.message}`)
     console.log(c.yellow(`⚠ ${error.message}`))

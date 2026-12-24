@@ -15,6 +15,7 @@
     "scripts/publishing/store-forms.mjs",
     "scripts/publishing/publishing-chrome.mjs",
     "scripts/publishing/chrome-api.mjs",
+    "scripts/publishing/reviews.mjs",
     "scripts/publishing/refresh-chrome-token.mjs",
     "INSTALL.md"
   ],
@@ -22,6 +23,7 @@
     "vitest": [
       "scripts/publishing/__tests__/publish.test.mjs",
       "scripts/publishing/__tests__/publish-forms.test.mjs",
+      "scripts/publishing/__tests__/publish-reviews.test.mjs",
       "scripts/publishing/__tests__/publish-release.test.mjs",
       "scripts/publishing/__tests__/publish-harness.mjs"
     ]

@@ -6,9 +6,10 @@
 // for the GitHub release, a bare repo standing in for GitHub's copy of the code,
 // which the release pushes to, a fake web-ext package for AMO, a fake Chrome with
 // the stores' forms in it, and a fetch stub for the stores' APIs. The shared source runs them with each case in
-// PUBLISH_TEST_CASES instead. The tests are in three files, which vitest runs side by
-// side: publish.test.mjs, publish-forms.test.mjs for the stores' forms, and
-// publish-release.test.mjs for the GitHub release.
+// PUBLISH_TEST_CASES instead. The tests are in four files, which vitest runs side by
+// side: publish.test.mjs, publish-forms.test.mjs for the stores' forms,
+// publish-reviews.test.mjs for the versions in review, and publish-release.test.mjs
+// for the GitHub release.
 import { beforeEach, afterEach } from 'vitest'
 import { execFileSync, spawn, spawnSync } from 'child_process'
 import crypto from 'crypto'
@@ -23,7 +24,7 @@ const SCRIPTS = [
     'scripts/lib/env.mjs',
     ...[
         'settings', 'common', 'publish-all', 'publish-chrome', 'publish-edge', 'publish-firefox', 'publish-release', 'publish-log',
-        'publish-forms', 'listing', 'store-forms', 'publishing-chrome', 'chrome-api',
+        'publish-forms', 'listing', 'store-forms', 'publishing-chrome', 'chrome-api', 'reviews',
     ].map(name => `scripts/publishing/${name}.mjs`),
 ]
 export const SLOW = { timeout: 60_000 }
@@ -70,6 +71,20 @@ echo "open $*" >> "$FAKE_LOG"
 if env | grep -qE '^(CHROME|EDGE|FIREFOX|SECRET)_'; then echo 'SECRETS in your own browser' >> "$FAKE_LOG"; fi
 `
 
+// What the stores say of a version in review, for the two fakes that speak for them.
+// FAKE_IN_REVIEW names it for each ({"chrome":"1.2.2"}). Once it's canceled a store
+// still shows it, the first time it's asked. FAKE_CANCEL=refused: it doesn't get canceled.
+const REVIEWS = `
+const canceledFile = process.env.FAKE_LOG + '.canceled'
+const canceled = () => (fs.existsSync(canceledFile) ? JSON.parse(fs.readFileSync(canceledFile, 'utf8')) : {})
+const cancelIn = (store, looks) => fs.writeFileSync(canceledFile, JSON.stringify({ ...canceled(), [store]: looks }))
+function reviewAt(store) {
+    const version = JSON.parse(process.env.FAKE_IN_REVIEW || '{}')[store]
+    const looks = canceled()[store]
+    return version && looks !== 0 ? { version, looks } : null
+}
+`
+
 // The publishing Chrome, as far as the scripts can tell. It speaks Chrome's protocol
 // over the pipe, and answers what store-forms.mjs asks a page as the stores' forms
 // would, with each store's draft kept in $FAKE_FORMS: { chrome: { box: text }, edge }.
@@ -79,9 +94,9 @@ if env | grep -qE '^(CHROME|EDGE|FIREFOX|SECRET)_'; then echo 'SECRETS in your o
 // (blank@edge): signed-out (until someone signs in), other-account (it can't open the
 // extension), forgets (a save isn't kept), blank (a page without its form), locked
 // (its boxes are closed), asks (the privacy form has a question nobody answered),
-// in-review and unlisted (what the list of extensions says of it, or that it isn't
-// there), no-list (that page doesn't open). And for all of them: open (a window of it is open already, so this one hands
-// over to it and quits) and open-once (you quit that window after the first try).
+// no-cards (Edge's overview shows no submissions) and no-overview (it doesn't open).
+// And for all of them: open (a window of it is open already, so this one hands over to
+// it and quits) and open-once (you quit that window after the first try).
 // FAKE_EDIT_ON_SAVE names a file you edit as the first save goes in: a line more, or
 // its last line gone with FAKE_EDIT=empty. Without the pipe it's the window you sign in
 // with: open until it's told to quit, or, in CI, as if you had quit it yourself.
@@ -89,6 +104,7 @@ const FAKE_CHROME = `#!/usr/bin/env node
 import fs from 'fs'
 const args = process.argv.slice(2)
 const log = line => fs.appendFileSync(process.env.FAKE_LOG, line + '\\n')
+${REVIEWS}
 const profile = args.find(a => a.startsWith('--user-data-dir=')).split('=')[1]
 const secrets = Object.keys(process.env).filter(name => /^(CHROME|EDGE|FIREFOX|SECRET)_/.test(name))
 if (secrets.length) log('SECRETS in the browser: ' + secrets.join(' '))
@@ -107,27 +123,45 @@ if (!args.includes('--remote-debugging-pipe')) {
         process.exit(0)
     }
     const forms = JSON.parse(fs.readFileSync(process.env.FAKE_FORMS, 'utf8'))
-    let at, store, opened, typed, saved
+    let at, store, opened, typed, saved, cancelAsked
+    const isOverview = () => at.pathname.endsWith('/packages/dashboard')
+    // Edge's cards, whose page has to be opened again to show that a cancel is over
+    let review
+    const cards = () => [
+        { version: '1.2.1', status: 'Live' },
+        ...(review ? [{ version: review.version, status: review.looks === undefined ? 'In review\u200b' : "We're cancelling the submission. Cancellation may take a while." }] : []),
+    ]
     const page = {
         read() {
-            const seen = { origin: at.origin, path: at.pathname, status: 200, boxes: [], ticks: ['on: I certify'], buttons: [] }
+            const seen = { origin: at.origin, path: at.pathname, status: 200, boxes: [], ticks: ['on: I certify'], buttons: [], submissions: [] }
             if (mode('signed-out') && !fs.existsSync(profile + '/signed-in')) return { ...seen, origin: 'https://sign-in.invalid' }
             // The second Google account signed in there has the extension
             if (at.pathname.startsWith('/u/0/') || mode('other-account')) return { ...seen, status: 404 }
             if (!opened || mode('blank')) return seen
+            if (isOverview()) return { ...seen, submissions: mode('no-cards') ? [] : cards() }
             const privacy = at.pathname.endsWith('/privacy')
             const names = Object.keys(forms[store]).filter(name => (name === 'Description') !== privacy)
             const asked = privacy && mode('asks') ? [{ name: 'Describe the other user data', value: '', open: true }] : []
             return { ...seen, boxes: [...names.map(name => ({ name, value: typed[name] ?? forms[store][name], open: !mode('locked') })), ...asked] }
         },
-        row: () => (mode('unlisted') ? [] : ['An extension', mode('in-review') ? 'In review' : 'In the Store']),
         fill({ name, text }) {
             typed[name] = text
             return true
         },
-        press({ name, pattern }) {
+        press({ name, pattern, asked }) {
             if (pattern) {
                 opened = true
+                return 'pressed'
+            }
+            if (name === 'Cancel submission') {
+                if (process.env.FAKE_CANCEL === 'refused') return 'off'
+                if (asked && !cancelAsked) return 'none'
+                if (asked) {
+                    log('cancel ' + store)
+                    cancelIn(store, 1)
+                    review = reviewAt(store)
+                }
+                cancelAsked = !asked
                 return 'pressed'
             }
             log((/^Save /.test(name) ? 'saved ' + store + ': ' : 'PRESSED ' + name + ': ') + Object.keys(typed).join(', '))
@@ -155,7 +189,11 @@ if (!args.includes('--remote-debugging-pipe')) {
             opened = !at.pathname.endsWith('/listings')
             typed = {}
             saved = false
-            return at.pathname.endsWith('/overview') && mode('no-list') ? { errorText: 'net::ERR_TIMED_OUT' } : {}
+            if (!isOverview()) return {}
+            cancelAsked = false
+            review = reviewAt(store)
+            if (review?.looks) cancelIn(store, review.looks - 1)
+            return mode('no-overview') ? { errorText: 'net::ERR_TIMED_OUT' } : {}
         },
         'Runtime.evaluate'({ expression }) {
             const [job, options] = JSON.parse(expression.slice(expression.indexOf(')(...[') + 5, -1))
@@ -301,14 +339,16 @@ export default {
 `
 
 // FAKE_CHROME: fail (the submit leaves the item out of review), slow (Google goes on
-// working on the upload after it answers), warns (it takes the submit, with a
-// warning) or in-review (the version before is). FAKE_CHROME_UPLOAD or FAKE_CHROME_SUBMIT=<status>: that call answers
-// Google's error body with that HTTP status. FAKE_EDGE: ok, unauthorized, refuse-package, refuse-submit or slow
-// (the submission never settles). FAKE_COMMIT_DURING_SUBMIT: other code is
-// committed while a store's step waits. FAKE_CTRL_C: the first store call after the
-// logins gets Ctrl+C, as at a store's prompt (only that store's script sees it, and
-// exits 130). FAKE_TOKEN: expired (Google no longer takes the refresh token) or down
-// (it doesn't answer).
+// working on the upload after it answers) or warns (it takes the submit, with a
+// warning). FAKE_CHROME_UPLOAD, FAKE_CHROME_SUBMIT or FAKE_CHROME_STATUS=<status>: that
+// call answers Google's error body with that HTTP status. FAKE_EDGE: ok, unauthorized,
+// refuse-package, refuse-submit or slow (the submission never settles). With a version
+// in review (REVIEWS), Google refuses an upload and Edge a submission.
+// FAKE_COMMIT_DURING_SUBMIT: other code is committed while a store's step waits.
+// FAKE_CTRL_C: the first store call of a store's own script, after its login, gets
+// Ctrl+C, as at that store's prompt (only that script sees it, and exits 130).
+// FAKE_TOKEN: expired (Google no longer takes the refresh token) or down (it doesn't
+// answer).
 // FAKE_AMO_SIGNED: public (default), unreviewed, later (unreviewed the first time
 // it's asked), missing (404) or badhash (the download isn't the file AMO describes).
 // Each package uploaded is logged with its hash.
@@ -316,6 +356,7 @@ const STUB_FETCH = `import fs from 'fs'
 import crypto from 'crypto'
 import { execFileSync } from 'child_process'
 const log = line => fs.appendFileSync(process.env.FAKE_LOG, line + '\\n')
+${REVIEWS}
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 const XPI = ${JSON.stringify(XPI)}
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -337,7 +378,7 @@ globalThis.fetch = async (url, init = {}) => {
         if (process.env.FAKE_TOKEN === 'down') throw new TypeError('fetch failed')
         return process.env.FAKE_TOKEN === 'expired' ? json({ error: 'invalid_grant', error_description: 'Expired.' }, 400) : json({ access_token: 'token' })
     }
-    if (process.env.FAKE_CTRL_C) {
+    if (process.env.FAKE_CTRL_C && !process.argv[1].endsWith('publish-all.mjs')) {
         process.kill(process.pid, 'SIGINT')
         await new Promise(() => setInterval(() => {}, 1000)) // waits, as at a prompt, for the signal
     }
@@ -346,15 +387,26 @@ globalThis.fetch = async (url, init = {}) => {
     if (u.startsWith(store) && init.headers?.Authorization !== 'Bearer token') return googleError(401)
     if (u === store + '/upload/v2/publishers/publisher/items/ext:upload' && method === 'POST') {
         log('upload chrome ' + hash(init.body))
+        if (reviewAt('chrome')) return googleError(400)
         return process.env.FAKE_CHROME_UPLOAD ? googleError(process.env.FAKE_CHROME_UPLOAD) : json({ uploadState: mode === 'slow' ? 'IN_PROGRESS' : 'SUCCEEDED' })
     }
     if (u === store + '/v2/publishers/publisher/items/ext:fetchStatus') {
+        if (process.env.FAKE_CHROME_STATUS) return googleError(process.env.FAKE_CHROME_STATUS)
         const revision = (state, crxVersion) => ({ state, distributionChannels: [{ crxVersion }] })
+        const review = reviewAt('chrome')
+        if (review?.looks) cancelIn('chrome', review.looks - 1)
         return json({
             lastAsyncUploadState: 'SUCCEEDED',
             publishedItemRevisionStatus: revision('PUBLISHED', '1.2.1'),
-            ...(mode === 'in-review' && { submittedItemRevisionStatus: revision('PENDING_REVIEW', '1.2.2') }),
+            ...(review && { submittedItemRevisionStatus: revision('PENDING_REVIEW', review.version) }),
         })
+    }
+    if (u === store + '/v2/publishers/publisher/items/ext:cancelSubmission' && method === 'POST') {
+        // Its body has to be empty, and so is Google's
+        if (init.body || process.env.FAKE_CANCEL === 'refused') return googleError(400)
+        log('cancel chrome')
+        cancelIn('chrome', 1)
+        return new Response(null)
     }
     if (u === store + '/v2/publishers/publisher/items/ext:publish' && method === 'POST') {
         if (process.env.FAKE_CHROME_SUBMIT) return googleError(process.env.FAKE_CHROME_SUBMIT)
@@ -382,7 +434,7 @@ globalThis.fetch = async (url, init = {}) => {
         }
         if (u.endsWith('/operations/op-submit')) {
             if (mode === 'slow') return json({ status: 'InProgress' })
-            if (mode === 'refuse-submit') return json({ status: 'Failed', errorCode: 'InProgressSubmission', message: 'A submission is in review.' })
+            if (mode === 'refuse-submit' || reviewAt('edge')) return json({ status: 'Failed', errorCode: 'InProgressSubmission', message: 'A submission is in review.' })
             return json({ status: 'Succeeded' })
         }
         if (method === 'GET' && u.includes('/operations/')) return json({}, 404)
@@ -542,6 +594,7 @@ export function publishCase(kase) {
         fs.rmSync(`${log}.reworded`, { force: true })
         fs.rmSync(`${log}.edited`, { force: true })
         fs.rmSync(`${log}.amo-asked`, { force: true })
+        fs.rmSync(`${log}.canceled`, { force: true })
     }
 
     // Runs one publish script as `node scripts/publishing/<script>` in the repo
@@ -556,12 +609,14 @@ export function publishCase(kase) {
     }
 
     // Runs it as if in a terminal, pressing ENTER at each prompt ("Press ENTER", or a
-    // question it means yes to), up to `presses` times. Then its input ends, as a pipe
-    // left open would keep it running. `again`: ENTER gets pressed a second time each
-    // time, once the script has gone on, and its input ends at the question after those.
-    // The next question comes a second later then, so it can't be there yet.
+    // question with its usual answer in capitals), up to `presses` times, or typing each
+    // of `presses` when it's a list of answers. Then its input ends, as a pipe left open
+    // would keep it running. `again`: ENTER gets pressed a second time each time, once
+    // the script has gone on, and its input ends at the question after those. The next
+    // question comes a second later then, so it can't be there yet.
     function runInTerminal(script, extra = {}, presses = 1, args = [], again = false) {
-        const promptsIn = out => out.match(/Press ENTER|\(Y\/n\)/g)?.length || 0
+        const promptsIn = out => out.match(/Press ENTER|\((Y\/n|y\/N)\)/g)?.length || 0
+        const answers = Array.isArray(presses) ? presses : Array(presses).fill('')
         resetLog()
         return new Promise(resolve => {
             const child = spawn(process.execPath, [path.join('scripts', 'publishing', script), ...args], {
@@ -574,11 +629,11 @@ export function publishCase(kase) {
                 // Nobody has signed in before the window to do it in has opened
                 const early = out.includes('once you have signed in') && !calls().some(line => line.startsWith('sign-in window'))
                 if (early) return child.exitCode === null && setTimeout(answer, 20)
-                for (; pressed < Math.min(promptsIn(out), presses); pressed++) {
-                    child.stdin.write('\n')
+                for (; pressed < Math.min(promptsIn(out), answers.length); pressed++) {
+                    child.stdin.write(`${answers[pressed]}\n`)
                     if (again) setTimeout(() => child.stdin.write('\n'), 100)
                 }
-                if (again ? promptsIn(out) > presses : pressed === presses) child.stdin.end()
+                if (again ? promptsIn(out) > answers.length : pressed === answers.length) child.stdin.end()
             }
             child.stdout.on('data', chunk => {
                 out += chunk

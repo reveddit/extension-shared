@@ -151,7 +151,6 @@ describe.each(CASES.filter(kase => kase.settings.stores.some(store => store !== 
             const cases = [
                 [`locked@${store}`, "is locked, as it is while a version is in review, and its listing doesn't match the files."],
                 ...(settings.privacyFile ? [[`asks@${store}`, 'don\'t match up: no answer for "Describe the other user data".']] : []),
-                ...(store === 'edge' ? [['in-review@edge', "Partner Center has a version in review, and won't take another until that's over."]] : []),
             ]
             const dry = (script, FAKE_DASHBOARD) => run(script, { FAKE_DASHBOARD }, ['--dry-run'])
             for (const [found, why] of cases) {
@@ -165,13 +164,7 @@ describe.each(CASES.filter(kase => kase.settings.stores.some(store => store !== 
             expect(all.code).toBe(1)
             expect(all.out).toContain(`A publish would stop, or wait for you, at ${store === 'edge' ? 'Edge' : 'Chrome'} (see above).`)
 
-            // Not when it can't tell, nor for a version the store has, which a publish would skip
-            for (const found of store === 'edge' ? ['unlisted@edge', 'no-list@edge'] : []) {
-                const unknown = dry('publish-edge.mjs', found)
-                expect(unknown.code).toBe(0)
-                expect(unknown.out).toContain('these differ from the files: Description')
-                expect(unknown.out).toContain("didn't show whether a version is in review")
-            }
+            // Not for a version the store has, which a publish would skip
             expect(run(`publish-${store}.mjs`).code).toBe(0)
             const has = dry(`publish-${store}.mjs`, cases.at(-1)[0])
             expect(has.code).toBe(0)

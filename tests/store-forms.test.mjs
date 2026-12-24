@@ -27,12 +27,24 @@ const SAVED = () => ({
 })
 
 // The dashboards' side: each store's draft, and what's been asked of it
-let drafts, mode, asked
+let drafts, mode, asked, review
 const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost')
     const send = (body, status = 200, type = 'text/html; charset=utf-8') => res.writeHead(status, { 'content-type': type }).end(body)
     const [, store, action] = url.pathname.match(/^\/api\/(chrome|edge)\/(\w+)$/) || []
-    if (store && req.method === 'GET') return send(JSON.stringify({ draft: drafts[store], mode, saves: asked.length }), 200, 'application/json')
+    if (store && action === 'draft') return send(JSON.stringify({ draft: drafts[store], mode, saves: asked.length }), 200, 'application/json')
+    if (action === 'cancel') {
+        // The answer takes a while, and Partner Center hears nothing of a request its page
+        // called off by going elsewhere
+        await new Promise(resolve => setTimeout(resolve, 400))
+        if (res.destroyed) return
+        asked.push(`${store} ${action}`)
+        if (mode === 'keeps-review') return send('{}', 500, 'application/json')
+        review.status = 'canceling'
+        setTimeout(() => (review.status = 'draft'), 700)
+        return send('{}', 200, 'application/json')
+    }
+    if (action === 'review') return send(JSON.stringify(review), 200, 'application/json')
     if (store) {
         let body = ''
         for await (const chunk of req) body += chunk
@@ -46,9 +58,8 @@ const server = http.createServer(async (req, res) => {
     const chrome = url.pathname.match(/^\/u\/(\d)\/webstore\/devconsole\/publisher\/item\/edit\/(listing|privacy)$/)
     // The second account signed in there has the item
     if (chrome) return mode === 'signed-out' ? res.writeHead(302, { location: signInPage() }).end() : chrome[1] === '1' ? send(chromePage(chrome[2])) : send('Error 404 (Not Found)!!1', 404)
-    if (url.pathname === '/en-us/dashboard/microsoftedge/overview') return send(edgeOverview())
-    const edge = url.pathname.match(/^\/en-us\/dashboard\/microsoftedge\/item\/(listings|privacy)$/)
-    if (edge) return send(mode === 'signed-out' ? `<script>setTimeout(() => location.replace('${signInPage()}'), 50)</script>` : edgePage(edge[1]))
+    const edge = url.pathname.match(/^\/en-us\/dashboard\/microsoftedge\/item\/(listings|privacy|packages\/dashboard)$/)
+    if (edge) return send(mode === 'signed-out' ? `<script>setTimeout(() => location.replace('${signInPage()}'), 50)</script>` : edge[1] === 'packages/dashboard' ? edgeOverview() : edgePage(edge[1]))
     send('Not here', 404)
 })
 // Another origin than the dashboards', as the real sign-in pages are
@@ -155,13 +166,68 @@ const edgePage = form => page(
     await (${JSON.stringify(form)} === 'privacy' ? privacy() : listings())`,
 )
 
-// Edge's list of extensions, whose rows arrive late, with each one's status
+// Edge's overview of the item, with a card for each of its submissions, as Partner
+// Center builds it: the cards first, then their versions, then whether a review may be
+// canceled, and with it that one's status. "Cancel submission" asks in a dialog, whose
+// buttons are slotted into its shadow root, the first one of the same name. Once it's
+// taken, the cards go and come back, and only a page opened again shows that it's over.
 const edgeOverview = () => page(
     'Partner Center',
-    '<table role="grid"><thead><tr><th>Name</th><th>Status</th><th>Ratings</th></tr></thead><tbody></tbody></table>',
-    `await new Promise(r => setTimeout(r, 200))
-    const row = (id, status) => \`<tr role="row"><td><a href="/en-us/dashboard/microsoftedge/\${id}/packages/dashboard">In review: \${id}</a></td><td>\${status}</td><td><a href="/en-us/dashboard/microsoftedge/\${id}/reviews">(0)</a></td></tr>\`
-    document.querySelector('tbody').innerHTML = row('another', 'In review') + (${JSON.stringify(mode)} === 'unlisted' ? '' : row('item', ${JSON.stringify(mode === 'in-review' ? 'In review' : 'In the Store')}))`,
+    `<app-extension-overview><ul></ul><v6_he-dialog><p></p><div slot="footer"><v6_he-button id="confirm"></v6_he-button><v6_he-button id="close">Close</v6_he-button></div></v6_he-dialog></app-extension-overview>`,
+    `const STORE = 'edge'
+    const later = ms => new Promise(r => setTimeout(r, ms))
+    customElements.define('v6_he-button', class extends HTMLElement {
+        constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<button type="button"><span><slot></slot></span></button>' }
+        get disabled() { return this.hasAttribute('disabled') }
+    })
+    customElements.define('v6_he-dialog', class extends HTMLElement {
+        static observedAttributes = ['open']
+        constructor() {
+            super()
+            this.attachShadow({ mode: 'open' }).innerHTML = '<div class="dialog" hidden><div class="dialog__panel" role="dialog"><h2>Cancel submission?</h2><v6_he-button aria-label="Close"></v6_he-button><slot></slot><footer><slot name="footer"></slot></footer></div></div>'
+        }
+        attributeChangedCallback() { this.shadowRoot.firstElementChild.hidden = !this.hasAttribute('open') }
+    })
+    const ul = document.querySelector('ul')
+    const dialog = document.querySelector('v6_he-dialog')
+    const confirm = document.querySelector('#confirm')
+    const LABELS = { live: 'Live', 'in review': 'In review\\u200b', draft: 'In draft', canceling: "We're cancelling the submission. Cancellation may take 5–10 minutes to complete. Please refresh this page after that time to see the updated status." }
+    let asks
+    const ask = what => { asks = what; confirm.textContent = ' ' + what + ' '; dialog.setAttribute('open', 'true') }
+    const button = (text, extra = '') => \`<v6_he-button \${extra}>\${text}</v6_he-button>\`
+    async function show() {
+        ul.innerHTML = ''
+        await later(100)
+        const review = await (await fetch('/api/edge/review')).json()
+        const cards = [{ version: '1.0.1', status: 'live' }, ...(review.version ? [review] : []), ...(review.draft ? [{ version: review.draft, status: 'draft' }] : [])]
+        ul.innerHTML = cards.map(({ status }) => \`<li><app-extension-overview-card><div class="overview-card"><div id="overview-card-header">
+            <div class="extension-name"><span><span style="text-transform: uppercase"><span>Update</span><span> - </span></span><span>In review 2.0 </span></span><span>Version</span><span> undefined</span></div>
+            <div><div id="extension-status"><div class="review-title">\${['in review', 'canceling'].includes(status) ? '' : LABELS[status]}</div></div>
+            <div class="action-button">\${{ live: button('Unpublish'), draft: button('Discard draft') + button('Publish') }[status] || ''}</div></div>
+            </div></div></app-extension-overview-card></li>\`).join('')
+        for (const b of ul.querySelectorAll('v6_he-button')) b.addEventListener('click', () => post(b.textContent.replace(' ', '-').toLowerCase()))
+        await later(100)
+        ul.querySelectorAll('.extension-name > span:last-child').forEach((span, i) => { span.textContent = ' ' + cards[i].version })
+        const at = cards.indexOf(review)
+        if (at < 0) return
+        await later(200)
+        const card = ul.querySelectorAll('app-extension-overview-card')[at]
+        card.querySelector('.review-title').textContent = LABELS[review.status]
+        const isAllowed = review.status === 'in review' && ${JSON.stringify(mode)} !== 'no-cancel'
+        card.querySelector('.action-button').innerHTML = button('Update') + button('Cancel submission', isAllowed ? '' : 'disabled')
+        const cancel = card.querySelector('.action-button').lastElementChild
+        cancel.addEventListener('click', () => { if (!cancel.disabled) ask('Cancel submission') })
+    }
+    confirm.addEventListener('click', async () => {
+        dialog.removeAttribute('open')
+        if (asks !== 'Cancel submission') return
+        for (const b of ul.querySelectorAll('v6_he-button')) b.setAttribute('disabled', '')
+        const { ok } = await post('cancel')
+        if (ok) await show()
+        else ul.innerHTML = ''
+    })
+    document.querySelector('#close').addEventListener('click', () => dialog.removeAttribute('open'))
+    if (${JSON.stringify(mode)} !== 'no-cards') await show()`,
 )
 
 // CI has to run these. Elsewhere they need Google Chrome, and a sandbox that lets it start.
@@ -192,6 +258,7 @@ describe.skipIf(whyNot)('the form filler, in Chrome', { timeout: 30_000 }, () =>
         drafts = { chrome: SAVED(), edge: SAVED() }
         mode = ''
         asked = []
+        review = {}
     })
 
     const dashboard = store => openDashboard(chrome.page, store, IDS, origin)
@@ -295,15 +362,48 @@ describe.skipIf(whyNot)('the form filler, in Chrome', { timeout: 30_000 }, () =>
         expect(asked).toEqual([])
     })
 
-    it("reads a review at Edge from its list of extensions, since the forms don't show it", async () => {
-        expect(await dashboard('edge').inReview()).toBe(false)
-        mode = 'in-review'
-        expect(await dashboard('edge').inReview()).toBe(true)
-        mode = 'unlisted'
-        expect(await dashboard('edge').inReview()).toBe(null)
+    it("reads the version in review from Edge's overview, since the forms don't show it", async () => {
+        expect(await dashboard('edge').versionInReview()).toBe('')
+        review = { version: '1.0.2', status: 'in review' }
+        expect(await dashboard('edge').versionInReview()).toBe('1.0.2')
+        // Beside a draft of the next one
+        review.draft = '1.0.3'
+        expect(await dashboard('edge').versionInReview()).toBe('1.0.2')
+        review.status = 'canceling'
+        expect(await dashboard('edge').versionInReview()).toBe('1.0.2')
         // Chrome's API tells
-        mode = 'in-review'
-        expect(await dashboard('chrome').inReview()).toBe(false)
+        expect(await dashboard('chrome').versionInReview()).toBe('')
+        mode = 'no-cards'
+        await expect(dashboard('edge').versionInReview()).rejects.toThrow("didn't show its overview")
+        mode = 'signed-out'
+        await expect(dashboard('edge').versionInReview()).rejects.toThrow(SignInNeeded)
+        expect(asked).toEqual([])
+    })
+
+    it("cancels a review at Edge, and returns once it's over", async () => {
+        await dashboard('edge').cancelReview()
+        expect(asked).toEqual([])
+        review = { version: '1.0.2', status: 'in review', draft: '1.0.3' }
+        await dashboard('edge').cancelReview()
+        expect(review.status).toBe('draft')
+        expect(await dashboard('edge').versionInReview()).toBe('')
+        // One that's being canceled already is waited for
+        review = { version: '1.0.2', status: 'canceling' }
+        setTimeout(() => (review.status = 'draft'), 1500)
+        await dashboard('edge').cancelReview()
+        expect(review.status).toBe('draft')
+        // Nothing but the one cancel was asked of it: no publish, no discarded draft
+        expect(asked).toEqual(['edge cancel'])
+    })
+
+    it("says so when Edge doesn't cancel a review", async () => {
+        review = { version: '1.0.2', status: 'in review' }
+        mode = 'no-cancel'
+        await expect(dashboard('edge').cancelReview()).rejects.toThrow('"Cancel submission" button is off')
+        expect(asked).toEqual([])
+        mode = 'keeps-review'
+        await expect(dashboard('edge').cancelReview()).rejects.toThrow("as if it hadn't been asked")
+        expect(asked).toEqual(['edge cancel'])
     })
 
     it("doesn't choose between two languages' listings", async () => {

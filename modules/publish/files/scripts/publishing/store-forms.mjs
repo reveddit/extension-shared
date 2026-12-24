@@ -3,23 +3,26 @@
 // The forms no store API can set, in Chrome's and Edge's dashboards: the listing's
 // description and the privacy answers. This puts the files' text in, saves it as a
 // draft, then opens every form again and compares it with the files, since a save
-// can put back what another open page of the same item still holds. It never
-// submits: it presses only the buttons named in DASHBOARDS, which save a draft or
-// open a form. Whatever it doesn't recognize stops it, with a FormProblem that
-// says what, before anything is submitted, and before anything is saved when the
-// forms show it from the start.
+// can put back what another open page of the same item still holds. Edge's dashboard
+// is also the only place that tells of a review there, and that ends one. It never
+// submits: it presses only the buttons named in DASHBOARDS, which save a draft, open
+// a form, or cancel a review. Whatever it doesn't recognize stops it, with a
+// FormProblem that says what, before anything is submitted, and before anything is
+// saved when the forms show it from the start.
 import { VERSION_LINES } from './settings.mjs'
 import { sleep } from './publishing-chrome.mjs'
 
 // How often to look at a page, how long it has to stay the same to have settled, and
 // how long to wait for a form, a save, and a sign-in page that passes you on by
-// itself. The tests shorten them.
+// itself. Microsoft says a cancel takes 5 to 10 minutes. The tests shorten them.
 const quicker = Number(process.env.PUBLISH_FORMS_SPEEDUP) || 1
 const LOOK_MS = 500 / quicker
 const SETTLED_MS = 1000 / quicker
 const FORM_MS = 60_000 / quicker
 const SAVE_MS = 20_000 / quicker
 const SIGN_IN_MS = 10_000 / quicker
+const CANCEL_LOOK_MS = 30_000 / quicker
+const CANCEL_MS = 20 * 60_000 / quicker
 
 const DASHBOARDS = {
     chrome: {
@@ -41,7 +44,9 @@ const DASHBOARDS = {
         name: 'Partner Center',
         origin: 'https://partner.microsoft.com',
         home: '/en-us/dashboard/microsoftedge/overview',
-        listsStatus: true,
+        // Has a card for each of the item's submissions: the live one, one in review, a draft
+        overview: ({ item }) => `/en-us/dashboard/microsoftedge/${item}/packages/dashboard`,
+        cancel: 'Cancel submission',
         // A sign-in page that passes you on can leave you at another page than you asked for
         tries: 2,
         patience: SIGN_IN_MS,
@@ -62,6 +67,9 @@ const SINGLE_PURPOSE = 'Single purpose description'
 // The box that shows a form has its saved text: neither is ever empty
 const FIRST_BOX = { description: 'Description', privacy: SINGLE_PURPOSE }
 const FORM_NAMES = { description: 'listing', privacy: 'privacy form' }
+// A submission's status while its review goes on, and once it's being canceled
+const IN_REVIEW = /^in review\b/i
+const CANCELING = /cancell?ing/i
 
 // Something a person has to look at. The message says what, in a sentence.
 export class FormProblem extends Error {}
@@ -71,6 +79,14 @@ class WrongAccount extends SignInNeeded {}
 
 const same = (a, b) => a.toLowerCase() === b.toLowerCase()
 const clean = text => text.replace(/\r\n/g, '\n').trim()
+
+// Asks `test` until it answers with something, for at most `ms`. Answers with that.
+async function until(test, ms) {
+    for (const deadline = Date.now() + ms; ; await sleep(LOOK_MS)) {
+        const answer = await test()
+        if (answer || Date.now() >= deadline) return answer
+    }
+}
 
 // --- What the forms should hold ---
 
@@ -131,7 +147,7 @@ export function formAnswers(store, { description, answers, versionLine }) {
 // Runs in the page, which gets only this function's text, so it uses nothing from
 // outside itself. Edge keeps its boxes and buttons in shadow roots, which a plain
 // querySelectorAll doesn't look into.
-export function inPage(job, { name, pattern, text } = {}) {
+export function inPage(job, { name, pattern, text, asked } = {}) {
     const inside = root => [...root.querySelectorAll('*')].flatMap(e => (e.shadowRoot ? [e, ...inside(e.shadowRoot)] : [e]))
     const all = inside(document)
     const shown = e => e.getClientRects().length > 0
@@ -158,12 +174,11 @@ export function inPage(job, { name, pattern, text } = {}) {
                 .filter(e => e.matches('input[type=checkbox], input[type=radio], [role=checkbox], [role=radio]'))
                 .map(e => `${isOn(e) ? 'on' : 'off'}: ${words(attribute(e, 'aria-label') || (host(e) || e.closest('label') || e.labels?.[0] || e).innerText).slice(0, 80)}`),
             buttons: buttons.map(b => namesOf(b).find(Boolean) || ''),
+            submissions: all
+                .filter(e => e.localName === 'app-extension-overview-card')
+                .map(card => ['.extension-name', '#extension-status'].map(part => words(card.querySelector(part)?.innerText)))
+                .map(([title, status]) => ({ version: title.match(/\d+(\.\d+)+$/)?.[0] || '', status })),
         }
-    }
-    // The table row that links to `text`, cell by cell
-    if (job === 'row') {
-        const row = all.filter(e => e.tagName === 'A' && e.pathname.includes(text)).map(e => e.closest('tr')).find(Boolean)
-        return [...(row?.cells || [])].map(cell => words(cell.innerText))
     }
     if (job === 'fill') {
         const box = boxes.find(b => nameOf(b) === name)
@@ -176,7 +191,9 @@ export function inPage(job, { name, pattern, text } = {}) {
         return true
     }
     if (job === 'press') {
-        const called = buttons.filter(b => namesOf(b).some(text => (name ? text === name : new RegExp(pattern).test(text))))
+        // Whether it's in a question the page asks, which Edge puts in a shadow root's slot
+        const isAsked = e => !!e && (e.matches('[role=dialog], dialog') || isAsked(e.assignedSlot || e.parentElement || host(e)))
+        const called = buttons.filter(b => namesOf(b).some(text => (name ? text === name : new RegExp(pattern).test(text))) && (!asked || isAsked(b)))
         // Edge's buttons hold a second one inside: the outer one counts
         const within = (e, outer) => e && (e === outer || within(e.parentElement || host(e), outer))
         const found = called.filter(b => !called.some(outer => outer !== b && within(b, outer)))
@@ -195,7 +212,7 @@ export function inPage(job, { name, pattern, text } = {}) {
 // A store's dashboard in the publishing Chrome's page. `ids` name the item
 // ({ publisher, item }), and `origin` is for the tests.
 export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origin) {
-    const { name, home, listsStatus, tries, patience, url, forms } = DASHBOARDS[store]
+    const { name, overview, cancel, tries, patience, url, forms } = DASHBOARDS[store]
     const wrongAccount = `The account signed in to ${name} can't open this extension.`
     let account = null
     // Null while the page is between two addresses
@@ -210,20 +227,22 @@ export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origi
         if (answer === 'several') throw new FormProblem(`${name} has more than one "${button.name || 'Edit'}" button on its ${form}, so it's not clear which to press.`)
         return answer
     }
+    // The same once the button is there and on, which it may only be in a while
+    async function pressWhenOn(button, form) {
+        let answer
+        await until(async () => (answer = await press(button, form)) === 'pressed', SAVE_MS)
+        return answer
+    }
 
-    // Opens a form and waits for its saved text, which the page can show late: until
-    // then its boxes are empty and its ticks aren't the saved ones, so nothing may be
-    // saved. Answers with what the form holds.
-    async function openAs(which, what) {
-        const form = forms[what]
-        await page.goto(origin + url(ids, form.page, which))
-        const deadline = Date.now() + FORM_MS
+    // Opens a page of the item, and looks at it until it has settled and `isReady` says
+    // it shows what's wanted. Answers with what it showed last, and whether it was ready.
+    async function visit(path, isReady, title) {
+        await page.goto(origin + path)
         let away = 0
-        let pressed = 0
         let last = ''
         let since = 0
         let now = null
-        for (; Date.now() < deadline; await sleep(LOOK_MS)) {
+        for (const deadline = Date.now() + FORM_MS; Date.now() < deadline; await sleep(LOOK_MS)) {
             now = await look()
             if (!now) continue
             if ([403, 404].includes(now.status) && now.origin === origin) throw new WrongAccount(wrongAccount)
@@ -235,40 +254,67 @@ export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origi
                 throw now.origin === origin ? new WrongAccount(wrongAccount) : new SignInNeeded(`${name} asks you to sign in.`)
             }
             away = 0
-            const state = JSON.stringify([now.boxes, now.ticks, now.buttons])
+            const state = JSON.stringify([now.boxes, now.ticks, now.buttons, now.submissions])
             if (state !== last) since = Date.now()
             last = state
-            if (Date.now() - since < SETTLED_MS) continue
-            const first = now.boxes.find(b => same(b.name, FIRST_BOX[what]))
-            if (first && clean(first.value)) return now
-            // Again after a while, for a press that came before the page was listening
-            if (form.open && !first && Date.now() - pressed > 10 * LOOK_MS) {
-                await press({ pattern: form.open }, FORM_NAMES[what])
-                pressed = Date.now()
-            }
+            if (Date.now() - since >= SETTLED_MS && (await isReady(now))) return { now, isReady: true }
         }
-        if (now?.status >= 400) throw new FormProblem(`${name} answered with HTTP ${now.status} instead of its ${FORM_NAMES[what]}.`)
-        if (now?.boxes.some(b => same(b.name, FIRST_BOX[what]))) {
-            throw new FormProblem(`${name}'s "${FIRST_BOX[what]}" box stayed empty, so its saved text may not have loaded. If it has none yet, fill in that form there once.`)
-        }
-        throw new FormProblem(`${name} didn't show its ${FORM_NAMES[what]}, so its page may have changed.`)
+        if (now?.status >= 400) throw new FormProblem(`${name} answered with HTTP ${now.status} instead of its ${title}.`)
+        return { now, isReady: false }
+    }
+    const notShown = title => new FormProblem(`${name} didn't show its ${title}, so its page may have changed.`)
+
+    // Opens a form and waits for its saved text, which the page can show late: until
+    // then its boxes are empty and its ticks aren't the saved ones, so nothing may be
+    // saved. Answers with what the form holds.
+    async function openAs(which, what) {
+        const form = forms[what]
+        const title = FORM_NAMES[what]
+        const firstBox = now => now?.boxes.find(b => same(b.name, FIRST_BOX[what]))
+        let pressed = 0
+        const { now, isReady } = await visit(
+            url(ids, form.page, which),
+            async now => {
+                if (firstBox(now)) return clean(firstBox(now).value)
+                // Again after a while, for a press that came before the page was listening
+                if (form.open && Date.now() - pressed > 10 * LOOK_MS) {
+                    await press({ pattern: form.open }, title)
+                    pressed = Date.now()
+                }
+            },
+            title,
+        )
+        if (isReady) return now
+        if (!firstBox(now)) throw notShown(title)
+        throw new FormProblem(`${name}'s "${FIRST_BOX[what]}" box stayed empty, so its saved text may not have loaded. If it has none yet, fill in that form there once.`)
     }
 
-    // The same, in the first signed-in account that can open the item
-    async function open(what) {
-        if (account !== null) return openAs(account, what)
+    // Does `visiting(which)` as the first signed-in account that can open the item
+    async function asAccount(visiting) {
+        if (account !== null) return visiting(account)
         const refusals = []
         for (let which = 0; which < tries; which++) {
             try {
-                const form = await openAs(which, what)
+                const answer = await visiting(which)
                 account = which
-                return form
+                return answer
             } catch (error) {
                 if (!(error instanceof SignInNeeded)) throw error
                 refusals.push(error)
             }
         }
         throw refusals.find(error => error instanceof WrongAccount) || refusals[0]
+    }
+    const open = what => asAccount(which => openAs(which, what))
+
+    // The submission that's in review, or that was and is being canceled. The page has
+    // the cards before it knows what goes in them, and takes them away while it asks.
+    const underReview = page => page.submissions.find(s => IN_REVIEW.test(s.status) || CANCELING.test(s.status))
+    const isWhole = page => !!page?.submissions.length && page.submissions.every(s => s.status) && underReview(page)?.version !== ''
+    async function findReview() {
+        const { now, isReady } = await asAccount(() => visit(overview(ids), isWhole, 'overview'))
+        if (!isReady) throw notShown('overview')
+        return underReview(now)
     }
 
     // How a form differs from the files: the boxes with other text, and what doesn't
@@ -302,14 +348,11 @@ export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origi
 
     async function save(what) {
         const { save: button, saved } = forms[what]
-        let deadline = Date.now() + SAVE_MS
-        let answer
         // The button turns on once the page has taken in the change
-        while ((answer = await press({ name: button }, FORM_NAMES[what])) === 'off' && Date.now() < deadline) await sleep(LOOK_MS)
+        const answer = await pressWhenOn({ name: button }, FORM_NAMES[what])
         if (answer !== 'pressed') throw new FormProblem(`${name}'s ${FORM_NAMES[what]} ${answer === 'off' ? `kept its "${button}" button off` : `has no "${button}" button`}, so nothing was saved.`)
         // Without the store's word on it, the check after the save still tells
-        deadline = Date.now() + SAVE_MS
-        while (!(await page.run(inPage, 'says', { text: saved }).catch(() => page.closed())) && Date.now() < deadline) await sleep(LOOK_MS)
+        await until(() => page.run(inPage, 'says', { text: saved }).catch(() => page.closed()), SAVE_MS)
     }
 
     return {
@@ -331,17 +374,40 @@ export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origi
             return { boxes, stops }
         },
 
-        // Whether a version is in review, as the page that lists the extensions says.
-        // Null when it doesn't. Only Edge needs it: its forms look the same meanwhile,
-        // where Chrome's are locked, and its API doesn't tell.
-        async inReview() {
-            if (!listsStatus) return false
-            await page.goto(origin + home)
-            for (const deadline = Date.now() + FORM_MS; Date.now() < deadline; await sleep(LOOK_MS)) {
-                const [, ...cells] = (await page.run(inPage, 'row', { text: ids.item }).catch(() => null)) || []
-                if (cells.some(Boolean)) return cells.some(cell => /^in review\b/i.test(cell))
+        // The version that's in review, '' for none. Only Edge's dashboard is asked: its
+        // API doesn't tell, and its forms look the same meanwhile. Chrome's API does.
+        versionInReview: async () => (overview && (await findReview())?.version) || '',
+
+        // Ends that review, and returns once it's over
+        async cancelReview() {
+            const review = await findReview()
+            if (!review) return
+            const since = Date.now()
+            if (!CANCELING.test(review.status)) {
+                // The page asks whether you mean it, with a button of the same name
+                for (const button of [{ name: cancel }, { name: cancel, asked: true }]) {
+                    const answer = await pressWhenOn(button, 'overview')
+                    if (answer !== 'pressed') throw new FormProblem(`${name}'s "${cancel}" button ${answer === 'off' ? 'is off' : "isn't there"}.`)
+                }
+                // Leaving the page before it has an answer to this could call it off
+                const isAnswered = page => isWhole(page) && !page.submissions.some(s => IN_REVIEW.test(s.status))
+                await until(async () => isAnswered(await look()), FORM_MS)
             }
-            return null
+            // The page says when it's over only once it's opened again. If it doesn't open
+            // one time, the next will do.
+            const lookAgain = () =>
+                findReview().catch(error => {
+                    if (error instanceof SignInNeeded || page.closed()) throw error
+                    return review
+                })
+            for (let isTaken = false; ; await sleep(CANCEL_LOOK_MS)) {
+                const now = await lookAgain()
+                if (!now) return
+                isTaken ||= CANCELING.test(now.status)
+                const waited = Date.now() - since
+                if (!isTaken && waited > 2 * FORM_MS) throw new FormProblem(`${name} still has the version in review, as if it hadn't been asked.`)
+                if (waited > CANCEL_MS) throw new FormProblem(`${name} was still canceling the review after ${Math.round(CANCEL_MS / 60_000)} minutes.`)
+            }
         },
 
         // Puts the files' text in and saves it. Answers with the boxes it changed, once
