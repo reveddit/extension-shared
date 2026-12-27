@@ -60,6 +60,16 @@ A kind that isn't named stays as the store has it. One that's named takes the pl
 
 Chrome's and Firefox's pictures are compared by their pixels, since the stores write the files anew. Partner Center shows only the name of a file, so it gets a name with a hash of what's in it (`logo-300.3f2a9c1b.png`), and what was put in by hand is replaced the first time.
 
+## The listing's video
+
+Chrome's and Edge's listings can show a YouTube video, which their APIs don't set either. `listingVideo` has its link, and the one version it goes in with:
+
+```json
+"listingVideo": { "version": "1.2.3", "url": "https://www.youtube.com/watch?v=1234567890A" }
+```
+
+The publish of that version puts the link in with the description, and checks that the store kept it. Once a store has that version, the setting does nothing there anymore: later publishes leave the listing's video as the store has it, so one you change or take out in the dashboard stays that way. You can leave the old setting in `shared.json` or delete it. For another video, name it with the version it should go in with. AMO's listing has no place for one.
+
 ## A version still in review
 
 Chrome and Edge take no other version while they review one, which can take days. Firefox does. So when an older version is in review at Chrome or Edge:
@@ -88,6 +98,7 @@ In the repo's `shared.json`, under `modules.publish`. An unknown setting stops e
 | `notBuildInputs` | yes | Git pathspecs for the tracked files that aren't the extension's code (tests, scripts, docs, repo config). Everything else, the dependencies included, is what a version is made from. Include `shared.json` and `shared.lock.json` unless the build reads them. |
 | `privacyFile` | no | The store privacy answers (`STORE_PRIVACY.txt`), which go in the stores' privacy forms. Without it, those forms are left alone. |
 | `listingPictures` | no | The PNG files for the pictures in the stores' listings (above). Give them a folder `notBuildInputs` lists, except an icon the extension has itself, so a new screenshot isn't new code. Without it, those pictures are left alone. |
+| `listingVideo` | no | `{ "version", "url" }`: a YouTube video for Chrome's and Edge's listings, and the one version it goes in with (above). With any other version the listing's video is left alone. |
 | `build` | no | The yarn script that makes each store's production build. Defaults: `build-chrome`, `build-edge`, `build-firefox`. They make `chrome.zip`, `edge.zip` and `dist-firefox/`. |
 | `checks` | no | What `publish:all` runs before any store, each `{ "script", "label"?, "skipFlag"?, "remember"? }`. Default: `[{ "script": "preflight" }]`. A pass is remembered for the code it passed on, so a rerun skips it; `"remember": false` runs it every time, for a check that caches itself. A check with a `skipFlag` (`--skip-signin`) can be skipped with it. |
 | `clearEnv` | no | Variables that make test builds, left out of the checks' and builds' environment (`STAGING`, `DIST_DIR`). |

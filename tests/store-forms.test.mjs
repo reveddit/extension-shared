@@ -12,7 +12,7 @@ import http from 'http'
 import os from 'os'
 import path from 'path'
 import zlib from 'zlib'
-import { picture, pngOf } from '../modules/publish/files/scripts/publishing/__tests__/publish-harness.mjs'
+import { VIDEO_BOX, picture, pngOf } from '../modules/publish/files/scripts/publishing/__tests__/publish-harness.mjs'
 import { picturesFor, pixelsOf, uploadName } from '../modules/publish/files/scripts/publishing/pictures.mjs'
 
 const SCRIPTS = '../modules/publish/files/scripts/publishing'
@@ -200,23 +200,27 @@ async function edgePictures(mode) {
 }
 
 // Chrome's: a label around each box, plain buttons in the header, and the saved text
-// there from the start. A version in review locks the boxes.
+// there from the start. A version in review locks the boxes. The privacy policy's box,
+// for a single line like the video's, isn't one the script fills in.
 const chromePage = form => page(
     'Edit item',
     `<header><button id="save" disabled>Save draft</button><button id="publish">Publish</button><button id="submit">Submit for review</button></header><main></main>`,
     `const STORE = 'chrome'
     const { draft, mode, saves } = await (await fetch('/api/chrome/draft')).json()
-    const names = ${JSON.stringify(form)} === 'listing' ? ['Description'] : Object.keys(draft).filter(name => name !== 'Description')
+    const VIDEO = ${JSON.stringify(VIDEO_BOX.chrome)}
+    const names = ${JSON.stringify(form)} === 'listing' ? ['Description'] : Object.keys(draft).filter(name => !['Description', VIDEO].includes(name))
     if (mode === 'new-question' && ${JSON.stringify(form)} === 'privacy') names.push('tabs justification')
     const main = document.querySelector('main')
     main.innerHTML = names.map(name => \`<label><div>\${name}<span>*</span></div><textarea maxlength="16000" \${mode === 'in-review' ? 'disabled' : ''}></textarea><div>0/1,000</div></label>\`).join('')
+        + (${JSON.stringify(form)} === 'listing' ? \`<label><div>\${VIDEO}</div><span><input type="text" id="video" placeholder="Youtube URL" \${mode === 'in-review' ? 'disabled' : ''}></span><div>Enter a YouTube video URL.</div></label>\` : '')
         + '<label><input type="checkbox" checked>I certify</label><label>Privacy policy URL<input type="text" value="https://example.com"></label>'
         // Two questions with the same choices. In one mode a save changes the first one's.
         + [mode !== 'moves-ticks' || !saves, false].map((yes, i) => ['Yes', 'No'].map(choice => \`<label><input type="radio" name="q\${i}" \${(choice === 'Yes') === yes ? 'checked' : ''}>\${choice}</label>\`).join('')).join('')
-    main.querySelectorAll('textarea').forEach((box, i) => {
-        box.value = draft[names[i]] || ''
+    main.querySelectorAll('textarea, #video').forEach((box, i) => {
+        const name = box.id === 'video' ? VIDEO : names[i]
+        box.value = draft[name] || ''
         // The page knows of a change by its event, not by looking
-        box.addEventListener('input', () => { draft[names[i]] = box.value; save.disabled = false })
+        box.addEventListener('input', () => { draft[name] = box.value; save.disabled = false })
     })
     const save = document.querySelector('#save')
     let hasNewPictures = false
@@ -266,15 +270,21 @@ const edgePage = form => page(
     }
     ${edgePictures}
     async function details() {
-        main.innerHTML = '<h1>Details for English (United States)</h1><textarea aria-label="Description" title="Description"></textarea>'
+        const line = name => \`<df-pix-input><div class="input-counter"><input class="form-control" type="text" name="\${name}" title="\${name}" aria-label="\${name}"></div></df-pix-input>\`
+        main.innerHTML = '<h1>Details for English (United States)</h1>' + line('Extension name') + '<textarea aria-label="Description" title="Description"></textarea>' + line(${JSON.stringify(VIDEO_BOX.edge)})
             + '<v6_he-text-area label="Provide inputs to generate description (optional)"></v6_he-text-area>'
             + '<app-logos></app-logos><promo-tiles size="Small"></promo-tiles><screenshots></screenshots><promo-tiles size="Large"></promo-tiles>'
             + button('save', 'Save draft', 'disabled') + button('close', 'Close') + button('publish', 'Publish')
         publish()
         await load()
+        const VIDEO = ${JSON.stringify(VIDEO_BOX.edge)}
         const box = document.querySelector('textarea')
+        const video = document.querySelector(\`[aria-label="\${VIDEO}"]\`)
         box.value = draft.Description
+        video.value = draft[VIDEO] || ''
         box.addEventListener('input', () => { draft.Description = box.value; document.querySelector('#save').removeAttribute('disabled') })
+        // Taken in only as you leave the box
+        video.addEventListener('blur', () => { draft[VIDEO] = video.value; document.querySelector('#save').removeAttribute('disabled') })
         onClick('#save', save)
         setTimeout(() => edgePictures(${JSON.stringify(mode)}), 300)
     }
@@ -427,6 +437,26 @@ describe.skipIf(whyNot)('the form filler, in Chrome', { timeout: 30_000 }, () =>
             expect(asked).toEqual([`${store} save`, `${store} save`])
             for (const [name, text] of Object.entries({ ...SAVED(), ...CHANGES })) expect(drafts[store][name].trim()).toBe(text)
             expect(await dashboard(store).differences(answers(CHANGES))).toEqual({ boxes: [], stops: [] })
+        })
+
+        it("puts a video's address in the listing's box for one, and leaves that alone without one", async () => {
+            const box = VIDEO_BOX[store]
+            const link = 'https://www.youtube.com/watch?v=1234567890A'
+            const withVideo = (changes, text = link) => {
+                const { description, privacy } = answers(changes)
+                return { description: [...description, { box, text }], privacy }
+            }
+            expect(await dashboard(store).differences(withVideo())).toEqual({ boxes: [box], stops: [] })
+            expect(await dashboard(store).fill(withVideo())).toEqual([box])
+            expect(asked).toEqual([`${store} save`])
+            expect(drafts[store]).toEqual({ ...SAVED(), [box]: link })
+            expect(await dashboard(store).fill(withVideo())).toEqual([])
+            // Text without one leaves it there, and another one goes in beside the text
+            expect(await dashboard(store).fill(answers(CHANGES))).toEqual(Object.keys(CHANGES))
+            expect(drafts[store][box]).toBe(link)
+            const other = link.replace('A', 'B')
+            expect(await dashboard(store).fill(withVideo({}, other))).toEqual(['Description', box, 'storage justification'])
+            expect(drafts[store][box]).toBe(other)
         })
 
         it("says so when the store doesn't keep what was saved", async () => {
