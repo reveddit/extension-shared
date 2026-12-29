@@ -32,6 +32,7 @@ Modules so far:
 3. `yarn diff` (`node sync.mjs --diff`) shows what each repo would get, and `yarn sync` writes it. `node sync.mjs ../twisitter` syncs one repo.
 4. In each repo: run its checks (`yarn test`, `yarn typecheck`), then commit there. The sync never commits.
 5. `yarn check` (`node sync.mjs --check`) exits 1 while any repo differs from here.
+6. Commit here, on `main`. The next release of an extension that has your change pushes the commit too ([modules/publish/README.md](modules/publish/README.md)). Push a change that only a site takes yourself.
 
 The sync won't overwrite or remove a repo's file it didn't write as it is now: one edited there since the last sync, or one that was there before the first. It lists them and stops. Move a change worth keeping into this source, then run it again with `--force`.
 
